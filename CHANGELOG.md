@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- npm: the installer no longer depends on `axios` and other packages with known vulnerabilities, which `npm audit` reported
 
 ---
 
