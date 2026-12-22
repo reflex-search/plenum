@@ -284,11 +284,7 @@ plenum query \
   "data": {
     "columns": ["id", "email", "created_at"],
     "rows": [
-      {
-        "id": 1,
-        "email": "admin@example.com",
-        "created_at": "2024-01-15T10:30:00Z"
-      }
+      [1, "admin@example.com", "2024-01-15T10:30:00Z"]
     ],
     "rows_affected": null
   },
