@@ -11,6 +11,8 @@ ci = "github"
 installers = ["shell", "powershell", "npm"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Start releases by hand or by an agent, not by pushing a tag
+dispatch-releases = true
 # Allow dirty working directory for CI changes
 allow-dirty = ["ci"]
 # NPM package name
