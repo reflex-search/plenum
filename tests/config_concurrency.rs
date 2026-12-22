@@ -86,7 +86,8 @@ fn save_from_many_processes(project: &Path, location: &str, config: &Path) -> BT
                     .collect::<Vec<_>>()
             }));
         }
-        let results: Vec<_> = writers.into_iter().map(|w| w.join()).collect();
+        let results: Vec<_> =
+            writers.into_iter().map(std::thread::ScopedJoinHandle::join).collect();
         finished.store(true, Ordering::Relaxed);
         reader.join().unwrap();
 
