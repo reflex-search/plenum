@@ -1,0 +1,37 @@
+# What clippy checks beyond on/off lints. Levels are in Cargo.toml [lints].
+
+too-many-arguments-threshold = 7
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "iteration order is random, so output would not be deterministic; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "iteration order is random, so output would not be deterministic; use BTreeSet" },
+]
+
+disallowed-macros = [
+    { path = "std::assert", reason = "a failed assert is a panic across the CLI boundary; return a PlenumError" },
+    { path = "std::assert_eq", reason = "a failed assert is a panic across the CLI boundary; return a PlenumError" },
+    { path = "std::assert_ne", reason = "a failed assert is a panic across the CLI boundary; return a PlenumError" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::write", reason = "only src/config/store.rs writes files; call its save function (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::fs::File::create", reason = "only src/config/store.rs writes files; call its save function (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::fs::File::create_new", reason = "only src/config/store.rs writes files; call its save function (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::fs::File::options", reason = "only src/config/store.rs writes files; call its save function (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::fs::OpenOptions::new", reason = "only src/config/store.rs writes files; call its save function (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "tokio::fs::write", reason = "only src/config/store.rs writes files; call its save function", allow-invalid = true },
+    { path = "tokio::fs::File::create", reason = "only src/config/store.rs writes files; call its save function", allow-invalid = true },
+    { path = "std::env::var", reason = "only src/config/credentials.rs reads the environment; call or add a function there (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::env::var_os", reason = "only src/config/credentials.rs reads the environment; call or add a function there (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "std::env::vars", reason = "read one named variable through src/config/credentials.rs, never the whole environment" },
+    { path = "std::env::vars_os", reason = "read one named variable through src/config/credentials.rs, never the whole environment" },
+    { path = "std::process::Command::new", reason = "only src/config/credentials.rs runs a command (password_command); call it there (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+    { path = "tokio::process::Command::new", reason = "only src/config/credentials.rs runs a command (password_command); call it there", allow-invalid = true },
+    { path = "std::io::stdout", reason = "stdout carries only JSON; return data and let src/output.rs or the MCP response writer in src/mcp.rs print it (the owner uses #[expect(clippy::disallowed_methods, reason = \"...\")])" },
+]

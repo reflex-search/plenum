@@ -1,0 +1,19 @@
+# Mutation testing covers the modules that decide what is allowed to run and with which credentials.
+examine_globs = ["src/capability/**/*.rs", "src/config/**/*.rs", "src/commands/**/*.rs"]
+# Compiled only by Kani, so no test can notice a change here.
+exclude_globs = ["src/capability/proofs.rs"]
+
+# The wizard needs a terminal, and `not_unix` is not compiled where CI runs.
+exclude_re = [
+    "\\b(wizard|ask|ask_credential|set_credential|ask_save_location|address|tell_user|select|input)\\b",
+    "not_unix::",
+]
+
+# None of those modules need DuckDB, whose bundled C++ build is slow.
+additional_cargo_args = ["--no-default-features", "--features", "sqlite,mysql,postgres"]
+
+# cargo-mutants marks each change with a comment. The repository rules ban comments, so they would
+# "catch" every mutant and hide the ones no behaviour test notices.
+additional_cargo_test_args = ["--", "--skip", "repository_"]
+
+output = "target"

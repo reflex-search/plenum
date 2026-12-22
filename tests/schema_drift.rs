@@ -3,6 +3,19 @@
 //!
 //! When this test fails, run `cargo run --bin generate-schemas` to regenerate.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use plenum::{
     ConnectSaveResult, ConnectionInfo, ErrorEnvelope, IntrospectResult, QueryResult,
     SuccessEnvelope,

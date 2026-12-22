@@ -1,10 +1,17 @@
-//! Connection Performance Benchmarks
-//!
-//! Benchmarks for database connection validation operations across different engines.
-//! These benchmarks measure the overhead of:
-//! - Opening connections
-//! - Validating connections
-//! - Retrieving connection metadata
+//! Cost of opening and validating a connection.
+
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use plenum::{ConnectionConfig, DatabaseEngine};
@@ -14,7 +21,6 @@ use plenum::engine::sqlite::SqliteEngine;
 
 #[cfg(feature = "sqlite")]
 fn bench_sqlite_connection_validation(c: &mut Criterion) {
-    // Create a temporary SQLite database for benchmarking
     let temp_file = std::env::temp_dir().join("bench_connection.db");
     let _ = std::fs::remove_file(&temp_file);
 
@@ -25,7 +31,6 @@ fn bench_sqlite_connection_validation(c: &mut Criterion) {
 
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_validate_connection", |b| {
@@ -36,7 +41,6 @@ fn bench_sqlite_connection_validation(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
