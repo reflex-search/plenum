@@ -1133,6 +1133,22 @@ mysql_matrix!(
     query_show_warnings_starts_empty
 );
 
+/// The server decides whether a statement returns rows, not its first word.
+fn query_leading_comment_keeps_rows(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let envelope = query_ok(&home, &dsn, "/* note */ SELECT 1 AS n");
+    assert_eq!(envelope.pointer("/data/rows"), Some(&serde_json::json!([["1"]])), "{envelope}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_leading_comment_keeps_rows,
+    mysql84_query_leading_comment_keeps_rows,
+    query_leading_comment_keeps_rows
+);
+
 /// A view has no row estimate: the `NULL` is `null` in the output, not a panic.
 fn introspect_view_as_table_has_null_row_estimate(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
