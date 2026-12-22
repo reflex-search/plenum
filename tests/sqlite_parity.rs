@@ -1072,3 +1072,22 @@ async fn automatic_constraint_indexes_are_not_listed() {
     assert_eq!(detailed, ["ix_b"]);
     cleanup(&path);
 }
+
+#[test]
+fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
+    let sql =
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+    for timeout_ms in [0, 1].repeat(50) {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let config = ConnectionConfig::sqlite(":memory:".into());
+            let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)))
+        });
+        let result = outcome
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("timeout of {timeout_ms} ms was lost: {e}"));
+        assert_eq!(result.expect_err("endless query").error_code(), "QUERY_TIMEOUT");
+    }
+}

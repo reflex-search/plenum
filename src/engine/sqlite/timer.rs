@@ -56,4 +56,16 @@ mod tests {
         while let Ok(()) = observed.recv_timeout(SOON) {}
         assert_eq!(observed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected));
     }
+
+    #[test]
+    fn a_panicking_statement_still_ends_the_timer() {
+        let (fired, observed) = channel();
+        let timer = Timer::start(LONG, move || fired.send(()).unwrap()).unwrap();
+        let statement = std::thread::spawn(move || {
+            let _timer = timer;
+            panic!("statement failed");
+        });
+        assert!(statement.join().is_err());
+        assert_eq!(observed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected));
+    }
 }
