@@ -977,3 +977,129 @@ async fn parity_envelope_error_has_code_and_message() {
     assert!(!err.error_code().is_empty(), "error must have a non-empty error_code");
     assert!(!err.message().is_empty(), "error must have a non-empty message");
 }
+
+fn seeded_db(tag: &str, seed: &str) -> (PathBuf, ConnectionConfig) {
+    let path = fixture_path(tag);
+    duckdb::Connection::open(&path)
+        .expect("create fixture DB")
+        .execute_batch(seed)
+        .expect("seed fixture DB");
+    let config = ConnectionConfig::duckdb(path.clone());
+    (path, config)
+}
+
+async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableInfo {
+    let operation =
+        IntrospectOperation::TableDetails { name: name.to_string(), fields: TableFields::all() };
+    let IntrospectResult::TableDetails { table } =
+        DuckDbEngine::introspect(config, &operation, None, None).await.expect("TableDetails")
+    else {
+        panic!("Expected TableDetails variant");
+    };
+    table
+}
+
+const HOSTILE_NAMES: [&str; 7] =
+    ["order", "two words", "a, b", "it's", "say \"hi\"", " padded ", "x); SELECT 1; -- \"' ]`"];
+
+#[tokio::test]
+async fn introspect_reports_hostile_table_column_and_view_names_exactly() {
+    for name in HOSTILE_NAMES {
+        let quoted = name.replace('"', "\"\"");
+        let (path, config) = seeded_db(
+            "hostile",
+            &format!(
+                "CREATE TABLE \"{quoted}\" (\"{quoted}\" INTEGER PRIMARY KEY);
+                 CREATE TABLE child (\"c {quoted}\" INTEGER,
+                     FOREIGN KEY (\"c {quoted}\") REFERENCES \"{quoted}\"(\"{quoted}\"));
+                 CREATE VIEW \"v {quoted}\" AS SELECT \"{quoted}\" FROM \"{quoted}\";"
+            ),
+        );
+
+        let table = table_details(&config, name).await;
+        assert_eq!(table.columns[0].name, name);
+        assert_eq!(table.primary_key, Some(vec![name.to_string()]));
+
+        let foreign_key = &table_details(&config, "child").await.foreign_keys[0];
+        assert_eq!(foreign_key.columns, [format!("c {name}")]);
+        assert_eq!(foreign_key.referenced_table, name);
+        assert_eq!(foreign_key.referenced_columns, [name]);
+
+        let operation = IntrospectOperation::ViewDetails { name: format!("v {name}") };
+        let IntrospectResult::ViewDetails { view } =
+            DuckDbEngine::introspect(&config, &operation, None, None).await.expect("ViewDetails")
+        else {
+            panic!("Expected ViewDetails variant");
+        };
+        assert_eq!(view.columns[0].name, name);
+        cleanup(&path);
+    }
+}
+
+#[tokio::test]
+async fn index_columns_survive_hostile_names_and_expressions() {
+    let columns = HOSTILE_NAMES.map(|name| format!("\"{}\"", name.replace('"', "\"\"")));
+    let definitions = columns.each_ref().map(|column| format!("{column} VARCHAR")).join(", ");
+    let indexes = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("CREATE INDEX ix_{i} ON t(plain, {column});"))
+        .collect::<String>();
+    let (path, config) = seeded_db(
+        "index_columns",
+        &format!("CREATE TABLE t (plain VARCHAR, {definitions}); {indexes}"),
+    );
+    let mut listed = table_details(&config, "t").await.indexes;
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    for (index, name) in listed.iter().zip(HOSTILE_NAMES) {
+        assert_eq!(index.columns, ["plain", name], "index {}", index.name);
+    }
+    assert_eq!(listed.len(), HOSTILE_NAMES.len());
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn error_text_quoting_the_word_interrupt_is_not_a_timeout() {
+    let config = ConnectionConfig::duckdb(":memory:".into());
+    let sql = "SELECT CAST(v AS INTEGER) FROM (SELECT 'interrupt' || range AS v FROM range(1))";
+    let result = plenum::engine::execute_sql(&config, sql, &[], &Capabilities::default()).await;
+    assert_eq!(result.expect_err("cast must fail").error_code(), "QUERY_FAILED");
+}
+
+#[tokio::test]
+async fn huge_timeout_does_not_panic() {
+    let config = ConnectionConfig::duckdb(":memory:".into());
+    let caps = Capabilities { timeout_ms: Some(u64::MAX), ..Capabilities::default() };
+    let result = plenum::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
+    assert_eq!(result.expect("query").rows.len(), 1);
+}
+
+#[test]
+fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
+    let sql = "SELECT max(a.range * b.range + a.range) FROM range(2000000) a, range(2000000) b";
+    for timeout_ms in [0, 1].repeat(20) {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let config = ConnectionConfig::duckdb(":memory:".into());
+            let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)))
+        });
+        let result = outcome
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("timeout of {timeout_ms} ms was lost: {e}"));
+        assert_eq!(result.expect_err("endless query").error_code(), "QUERY_TIMEOUT");
+    }
+}
+
+#[tokio::test]
+async fn expression_index_lists_each_expression_whole() {
+    let (path, config) = seeded_db(
+        "expr_index",
+        "CREATE TABLE t (a VARCHAR, b VARCHAR);
+         CREATE INDEX ix ON t(lower(a), concat(a, ',', b), b);",
+    );
+    let indexes = table_details(&config, "t").await.indexes;
+    assert_eq!(indexes[0].columns, ["(lower(a))", "(concat(a, ',', b))", "b"]);
+    cleanup(&path);
+}
