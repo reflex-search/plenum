@@ -264,3 +264,19 @@ fn functions_that_lock_or_change_server_state_are_rejected() {
 fn call_with_a_non_ascii_name_is_rejected_because_mysql_folds_it() {
     assert_rejected(MySQL, &["SELECT GET_LOC\u{212a}('x', 1)", "SELECT sys_éxec('id')"]);
 }
+
+#[test]
+fn every_quoting_mode_is_needed_to_see_a_hidden_write() {
+    assert_rejected(
+        MySQL,
+        &[
+            r#"SELECT "a\", 'b\'' INTO OUTFILE '/x' -- " -- '"#,
+            r#"SELECT "a\", 'b\' INTO OUTFILE 'x' -- " -- '"#,
+        ],
+    );
+}
+
+#[test]
+fn only_real_explain_options_are_skipped() {
+    assert_rejected(MySQL, &["EXPLAIN x = y SELECT 1", "EXPLAIN FORMAT JSON y SELECT 1"]);
+}

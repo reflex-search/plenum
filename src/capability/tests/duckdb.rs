@@ -157,3 +157,8 @@ fn quotes_do_not_hide_a_write() {
         ],
     );
 }
+
+#[test]
+fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
+    assert_rejected(DuckDB, &["WITH x AS (SELECT 1) COPY (SELECT * FROM x) TO 'f.csv'"]);
+}
