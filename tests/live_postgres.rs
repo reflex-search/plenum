@@ -1172,9 +1172,13 @@ fn postgres16_query_errors_name_the_server_cause() {
     for (sql, cause) in [
         ("SELECT * FROM plenum_no_such_table", "plenum_no_such_table"),
         ("SELECT 1 / 0", "division by zero"),
-        ("SELECT pg_terminate_backend(pg_backend_pid())", "terminating connection"),
+        (SLEEP_UNTIL_TERMINATED, "terminating connection"),
     ] {
+        let killer = (sql == SLEEP_UNTIL_TERMINATED).then(|| terminate_sleeper(dsn.clone()));
         let (code, stdout) = run_plenum(&home, &["query", "--dsn", &dsn, "--sql", sql]);
+        if let Some(killer) = killer {
+            killer.join().expect("terminate the sleeping backend");
+        }
         assert_ne!(code, 0, "{sql:?} must fail, stdout={stdout}");
         let envelope = assert_envelope(&stdout, false, "query");
         assert_error_code(&envelope, "QUERY_FAILED");
@@ -1183,6 +1187,35 @@ fn postgres16_query_errors_name_the_server_cause() {
     }
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+const SLEEP_UNTIL_TERMINATED: &str = "SELECT pg_sleep(20) AS plenum_error_cause";
+
+/// Kill the backend that runs [`SLEEP_UNTIL_TERMINATED`], from a connection of its own.
+fn terminate_sleeper(dsn: String) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().expect("start runtime");
+        runtime.block_on(async {
+            let (client, connection) =
+                tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await.expect("connect");
+            tokio::spawn(connection);
+            for _ in 0..200 {
+                let killed = client
+                    .query(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                         WHERE state = 'active' AND query = $1",
+                        &[&SLEEP_UNTIL_TERMINATED],
+                    )
+                    .await
+                    .expect("look for the sleeping backend");
+                if !killed.is_empty() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("the sleeping backend never appeared");
+        });
+    })
 }
 
 /// Run `sql` with one bound parameter, given as the CLI's `--param` text.
