@@ -96,9 +96,13 @@ async fn test_cross_engine_select_query_structure() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    let result =
-        SqliteEngine::execute(&config, "SELECT name, email FROM users WHERE id = 1", &[], &caps)
-            .await;
+    let result = plenum::engine::execute_sql(
+        &config,
+        "SELECT name, email FROM users WHERE id = 1",
+        &[],
+        &caps,
+    )
+    .await;
     assert!(result.is_ok(), "SQLite SELECT query should succeed");
 
     let query_result = result.unwrap();
@@ -127,7 +131,7 @@ async fn test_cross_engine_insert_query_rejected() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    let result = SqliteEngine::execute(
+    let result = plenum::engine::execute_sql(
         &config,
         "INSERT INTO users (name, email, age) VALUES ('David', 'david@example.com', 40)",
         &[],
@@ -156,7 +160,7 @@ async fn test_cross_engine_write_operation_rejected() {
     let caps = Capabilities::default();
 
     // Try to INSERT (should always be rejected)
-    let result = SqliteEngine::execute(
+    let result = plenum::engine::execute_sql(
         &config,
         "INSERT INTO users (name, email) VALUES ('Eve', 'eve@example.com')",
         &[],
@@ -188,9 +192,13 @@ async fn test_cross_engine_ddl_operation_rejected() {
     let caps = Capabilities::default();
 
     // Try to CREATE TABLE (should always be rejected)
-    let result =
-        SqliteEngine::execute(&config, "CREATE TABLE test (id INTEGER PRIMARY KEY)", &[], &caps)
-            .await;
+    let result = plenum::engine::execute_sql(
+        &config,
+        "CREATE TABLE test (id INTEGER PRIMARY KEY)",
+        &[],
+        &caps,
+    )
+    .await;
 
     assert!(result.is_err(), "Should reject DDL (Plenum is read-only)");
     let err = result.unwrap_err();
@@ -215,7 +223,7 @@ async fn test_cross_engine_null_handling() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    let result = SqliteEngine::execute(
+    let result = plenum::engine::execute_sql(
         &config,
         "SELECT name, email FROM users WHERE name = 'Charlie'",
         &[],
@@ -252,7 +260,7 @@ async fn test_cross_engine_max_rows_enforcement() {
     };
 
     let result =
-        SqliteEngine::execute(&config, "SELECT * FROM users ORDER BY id", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "SELECT * FROM users ORDER BY id", &[], &caps).await;
     assert!(result.is_ok());
 
     let query_result = result.unwrap();
@@ -270,7 +278,8 @@ async fn test_cross_engine_empty_result_set() {
     let caps = Capabilities::default();
 
     let result =
-        SqliteEngine::execute(&config, "SELECT * FROM users WHERE id = 9999", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "SELECT * FROM users WHERE id = 9999", &[], &caps)
+            .await;
     assert!(result.is_ok());
 
     let query_result = result.unwrap();
@@ -381,7 +390,8 @@ async fn test_cross_engine_malformed_sql_error() {
 
     // Use a query with invalid column name (will pass capability check but fail at execution)
     let result =
-        SqliteEngine::execute(&config, "SELECT nonexistent_column FROM users", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "SELECT nonexistent_column FROM users", &[], &caps)
+            .await;
     assert!(result.is_err(), "Malformed SQL should error");
 
     // Error should be a query failed error
@@ -406,7 +416,7 @@ async fn test_cross_engine_missing_table_error() {
     let caps = Capabilities::default();
 
     let result =
-        SqliteEngine::execute(&config, "SELECT * FROM nonexistent_table", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "SELECT * FROM nonexistent_table", &[], &caps).await;
     assert!(result.is_err(), "Missing table should error");
 
     let err = result.unwrap_err();
@@ -444,7 +454,8 @@ async fn test_json_serialization_of_query_result() {
     let caps = Capabilities::default();
 
     let result =
-        SqliteEngine::execute(&config, "SELECT * FROM users ORDER BY id LIMIT 1", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "SELECT * FROM users ORDER BY id LIMIT 1", &[], &caps)
+            .await;
     assert!(result.is_ok());
 
     let query_result = result.unwrap();
@@ -508,8 +519,8 @@ async fn test_deterministic_query_results() {
 
     let sql = "SELECT name, email FROM users ORDER BY id";
 
-    let result1 = SqliteEngine::execute(&config, sql, &[], &caps).await.unwrap();
-    let result2 = SqliteEngine::execute(&config, sql, &[], &caps).await.unwrap();
+    let result1 = plenum::engine::execute_sql(&config, sql, &[], &caps).await.unwrap();
+    let result2 = plenum::engine::execute_sql(&config, sql, &[], &caps).await.unwrap();
 
     // Results should be identical (except timing metadata which is not part of QueryResult)
     assert_eq!(result1.columns, result2.columns, "Columns should be identical");

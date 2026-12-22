@@ -22,10 +22,10 @@
 use std::time::{Duration, Instant};
 use tokio_postgres::{error::SqlState, Client, Config, NoTls, Row};
 
-use crate::capability::{strip_explain_prefix, validate_query};
+use crate::capability::ReadOnlySql;
 use crate::engine::{
-    is_explain_query, Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine,
-    DatabaseType, ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IntrospectOperation,
+    Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IntrospectOperation,
     IntrospectResult, QueryResult, SslMode, TableInfo, TlsConfig,
 };
 use crate::error::{PlenumError, Result};
@@ -157,7 +157,7 @@ impl DatabaseEngine for PostgresEngine {
 
     async fn execute(
         config: &ConnectionConfig,
-        query: &str,
+        sql: &ReadOnlySql,
         params: &[serde_json::Value],
         caps: &Capabilities,
     ) -> Result<QueryResult> {
@@ -169,8 +169,13 @@ impl DatabaseEngine for PostgresEngine {
             )));
         }
 
-        // Validate query against capabilities
-        validate_query(query, caps, DatabaseType::Postgres)?;
+        if sql.engine() != DatabaseType::Postgres {
+            return Err(PlenumError::invalid_input(format!(
+                "SQL was checked for {}, not postgres",
+                sql.engine()
+            )));
+        }
+        let query = sql.as_str();
 
         // Build connection config
         let pg_config = build_pg_config(config)?;
@@ -205,13 +210,12 @@ impl DatabaseEngine for PostgresEngine {
         // Structured explain path: rewrite to EXPLAIN (FORMAT JSON), normalize the plan tree.
         // The server-side statement_timeout (set above) still bounds this query.
         if caps.explain_format == Some(ExplainFormat::Structured) {
-            if !is_explain_query(query) {
-                return Err(PlenumError::invalid_input(
+            let inner = sql.explained_statement().ok_or_else(|| {
+                PlenumError::invalid_input(
                     "--explain-format structured requires an EXPLAIN statement; \
                      non-EXPLAIN queries must omit this flag",
-                ));
-            }
-            let inner = strip_explain_prefix(query);
+                )
+            })?;
             let start = Instant::now();
             let plan = execute_structured_explain_postgres(&client, &inner).await?;
             let elapsed = start.elapsed();
@@ -1349,7 +1353,7 @@ mod tests {
         );
 
         let caps = Capabilities::default();
-        let result = PostgresEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT datname FROM pg_catalog.pg_database WHERE datistemplate = false",
             &[],
@@ -1467,7 +1471,7 @@ mod tests {
 
         let caps = Capabilities::default();
         let result =
-            PostgresEngine::execute(&config, "SELECT 1 AS num, 'test' AS str", &[], &caps).await;
+            crate::engine::execute_sql(&config, "SELECT 1 AS num, 'test' AS str", &[], &caps).await;
         assert!(result.is_ok(), "Query execution failed: {:?}", result.err());
 
         let query_result = result.unwrap();
@@ -1495,7 +1499,7 @@ mod tests {
         // ever reaches the database, so no fixture table is required. There is no capability
         // that permits writes (REF-261 / read-only spec).
         let caps = Capabilities::default();
-        let result = PostgresEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "INSERT INTO test_insert (name) VALUES ('test')",
             &[],
@@ -1520,7 +1524,7 @@ mod tests {
 
         // DDL is rejected by the capability layer; Plenum never executes CREATE TABLE.
         let caps = Capabilities::default();
-        let result = PostgresEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "CREATE TABLE test_ddl (id SERIAL PRIMARY KEY)",
             &[],
@@ -1559,7 +1563,8 @@ mod tests {
 
         // Query with row limit (read-only path)
         let caps = Capabilities { max_rows: Some(5), ..Capabilities::default() };
-        let result = PostgresEngine::execute(&config, "SELECT * FROM test_limit", &[], &caps).await;
+        let result =
+            crate::engine::execute_sql(&config, "SELECT * FROM test_limit", &[], &caps).await;
 
         assert!(result.is_ok(), "Query failed: {:?}", result.err());
         let query_result = result.unwrap();
@@ -1726,7 +1731,7 @@ mod tests {
 
         // 50ms timeout with pg_sleep(10) — server must cancel this.
         let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
-        let result = PostgresEngine::execute(&config, "SELECT pg_sleep(10)", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT pg_sleep(10)", &[], &caps).await;
 
         assert!(result.is_err(), "Expected timeout error, got Ok");
         let err = result.unwrap_err();
@@ -1913,7 +1918,7 @@ mod tests {
             explain_format: Some(ExplainFormat::Structured),
             ..Capabilities::default()
         };
-        let result = PostgresEngine::execute(&config, "EXPLAIN SELECT 1 AS n", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "EXPLAIN SELECT 1 AS n", &[], &caps).await;
         assert!(result.is_ok(), "structured EXPLAIN should succeed: {:?}", result.err());
         let qr = result.unwrap();
         assert!(qr.plan.is_some(), "plan must be populated");
@@ -1936,7 +1941,7 @@ mod tests {
             explain_format: Some(ExplainFormat::Structured),
             ..Capabilities::default()
         };
-        let result = PostgresEngine::execute(&config, "SELECT 1", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().error_code(), "INVALID_INPUT");
     }
@@ -1952,7 +1957,7 @@ mod tests {
             "postgres".to_string(),
         );
         let caps = Capabilities::default(); // native mode
-        let result = PostgresEngine::execute(&config, "EXPLAIN SELECT 1 AS n", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "EXPLAIN SELECT 1 AS n", &[], &caps).await;
         assert!(result.is_ok(), "native EXPLAIN should still work");
         let qr = result.unwrap();
         assert!(qr.plan.is_none(), "plan must be absent in native mode");

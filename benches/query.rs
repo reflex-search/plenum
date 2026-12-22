@@ -9,11 +9,9 @@
 //! - Large result set handling
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
+use plenum::{Capabilities, ConnectionConfig};
 
 #[cfg(feature = "sqlite")]
-use plenum::engine::sqlite::SqliteEngine;
-
 #[cfg(feature = "sqlite")]
 fn bench_sqlite_simple_select(c: &mut Criterion) {
     // Create a test database with sample data
@@ -43,7 +41,7 @@ fn bench_sqlite_simple_select(c: &mut Criterion) {
 
     c.bench_function("sqlite_select_all", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM users"),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -86,7 +84,7 @@ fn bench_sqlite_filtered_select(c: &mut Criterion) {
 
     c.bench_function("sqlite_select_where", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM users WHERE age > 50"),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -129,7 +127,7 @@ fn bench_sqlite_insert(c: &mut Criterion) {
                 counter,
                 counter % 100
             );
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box(&sql),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -169,7 +167,7 @@ fn bench_sqlite_large_result_set(c: &mut Criterion) {
 
     c.bench_function("sqlite_select_10000_rows", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM large_table"),
                 black_box::<&[serde_json::Value]>(&[]),

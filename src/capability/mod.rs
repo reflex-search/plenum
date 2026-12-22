@@ -9,34 +9,53 @@
 //! - Only SELECT, SHOW, DESCRIBE, PRAGMA, EXPLAIN, and transaction control statements are permitted
 //! - Everything else is rejected with a helpful error message
 
-use crate::engine::{Capabilities, DatabaseType};
+use crate::engine::DatabaseType;
 use crate::error::{PlenumError, Result};
 
-/// Validate query is read-only
+/// SQL that has passed the read-only check for one specific engine.
 ///
-/// This function checks if the query is a permitted read-only operation.
-/// Any write or DDL operations are rejected with a helpful error message.
-///
-/// # Arguments
-/// * `sql` - The SQL query to validate
-/// * `_caps` - Capabilities (currently only used for `max_rows`/`timeout`, not for permission checks)
-/// * `engine` - Database engine type
-///
-/// # Returns
-/// * `Ok(())` if the query is read-only
-/// * `Err(PlenumError)` with a helpful message if the query attempts to modify data
-pub fn validate_query(sql: &str, _caps: &Capabilities, engine: DatabaseType) -> Result<()> {
-    // Pre-process SQL
-    let processed = preprocess_sql(sql)?;
+/// [`ReadOnlySql::check`] is the only constructor, and engines accept nothing
+/// else, so SQL cannot reach a database without passing the check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadOnlySql {
+    sql: String,
+    engine: DatabaseType,
+}
 
-    // Check if query is read-only (engine-specific)
-    if is_read_only(&processed, engine) {
-        Ok(())
-    } else {
-        // Reject with helpful error message
-        Err(PlenumError::capability_violation(format!(
-            "Plenum is read-only and cannot execute this query. Please run this query manually:\n\n{sql}"
-        )))
+impl ReadOnlySql {
+    /// Check `sql` against `engine`'s read-only rules.
+    ///
+    /// # Errors
+    /// `CAPABILITY_VIOLATION` when the statement could write, `INVALID_INPUT`
+    /// when it is empty or contains more than one statement.
+    pub fn check(sql: &str, engine: DatabaseType) -> Result<Self> {
+        let processed = preprocess_sql(sql)?;
+        if is_read_only(&processed, engine) {
+            Ok(Self { sql: sql.to_string(), engine })
+        } else {
+            Err(PlenumError::capability_violation(format!(
+                "Plenum is read-only and cannot execute this query. Please run this query manually:\n\n{sql}"
+            )))
+        }
+    }
+
+    /// The original statement text, unmodified.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.sql
+    }
+
+    /// The engine whose rules this statement passed.
+    #[must_use]
+    pub const fn engine(&self) -> DatabaseType {
+        self.engine
+    }
+
+    /// The statement under an `EXPLAIN` prefix, or `None` when there is no such prefix.
+    #[must_use]
+    pub fn explained_statement(&self) -> Option<String> {
+        strip_leading_keyword(&self.sql, "EXPLAIN")?;
+        Some(strip_explain_prefix(&self.sql))
     }
 }
 
@@ -218,7 +237,7 @@ fn strip_leading_keyword<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
 /// Only the format/modifier decorations are stripped; the trailing statement is
 /// returned verbatim so a hidden write (e.g. `EXPLAIN FORMAT=JSON DELETE ...`)
 /// is still rejected by the caller.
-pub(crate) fn strip_explain_prefix(sql: &str) -> String {
+fn strip_explain_prefix(sql: &str) -> String {
     let sql = sql.trim();
 
     let Some(after_explain) = strip_leading_keyword(sql, "EXPLAIN") else {
@@ -790,6 +809,11 @@ fn is_read_only_duckdb(sql: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Capabilities;
+
+    fn check(sql: &str, _caps: &Capabilities, engine: DatabaseType) -> Result<()> {
+        ReadOnlySql::check(sql, engine).map(|_| ())
+    }
 
     // Preprocessing tests
 
@@ -852,18 +876,15 @@ mod tests {
     #[test]
     fn test_postgres_select() {
         let caps = Capabilities::default();
-        let result = validate_query("SELECT * FROM users", &caps, DatabaseType::Postgres);
+        let result = check("SELECT * FROM users", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_postgres_insert_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "INSERT INTO users (name) VALUES ('test')",
-            &caps,
-            DatabaseType::Postgres,
-        );
+        let result =
+            check("INSERT INTO users (name) VALUES ('test')", &caps, DatabaseType::Postgres);
         assert!(result.is_err());
         let error_message = result.unwrap_err().message();
         assert!(error_message.contains("Plenum is read-only"));
@@ -873,11 +894,8 @@ mod tests {
     #[test]
     fn test_postgres_update_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "UPDATE users SET name = 'test' WHERE id = 1",
-            &caps,
-            DatabaseType::Postgres,
-        );
+        let result =
+            check("UPDATE users SET name = 'test' WHERE id = 1", &caps, DatabaseType::Postgres);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -885,8 +903,7 @@ mod tests {
     #[test]
     fn test_postgres_delete_rejected() {
         let caps = Capabilities::default();
-        let result =
-            validate_query("DELETE FROM users WHERE id = 1", &caps, DatabaseType::Postgres);
+        let result = check("DELETE FROM users WHERE id = 1", &caps, DatabaseType::Postgres);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -894,7 +911,7 @@ mod tests {
     #[test]
     fn test_postgres_create_table_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query("CREATE TABLE test (id INT)", &caps, DatabaseType::Postgres);
+        let result = check("CREATE TABLE test (id INT)", &caps, DatabaseType::Postgres);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -902,7 +919,7 @@ mod tests {
     #[test]
     fn test_postgres_drop_table_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query("DROP TABLE users", &caps, DatabaseType::Postgres);
+        let result = check("DROP TABLE users", &caps, DatabaseType::Postgres);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -910,30 +927,29 @@ mod tests {
     #[test]
     fn test_postgres_explain_select() {
         let caps = Capabilities::default();
-        let result = validate_query("EXPLAIN SELECT * FROM users", &caps, DatabaseType::Postgres);
+        let result = check("EXPLAIN SELECT * FROM users", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_postgres_explain_analyze() {
         let caps = Capabilities::default();
-        let result =
-            validate_query("EXPLAIN ANALYZE SELECT * FROM users", &caps, DatabaseType::Postgres);
+        let result = check("EXPLAIN ANALYZE SELECT * FROM users", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_postgres_transaction_control() {
         let caps = Capabilities::default();
-        assert!(validate_query("BEGIN", &caps, DatabaseType::Postgres).is_ok());
-        assert!(validate_query("COMMIT", &caps, DatabaseType::Postgres).is_ok());
-        assert!(validate_query("ROLLBACK", &caps, DatabaseType::Postgres).is_ok());
+        assert!(check("BEGIN", &caps, DatabaseType::Postgres).is_ok());
+        assert!(check("COMMIT", &caps, DatabaseType::Postgres).is_ok());
+        assert!(check("ROLLBACK", &caps, DatabaseType::Postgres).is_ok());
     }
 
     #[test]
     fn test_postgres_cte_allowed() {
         let caps = Capabilities::default();
-        let result = validate_query(
+        let result = check(
             "WITH cte AS (SELECT * FROM users) SELECT * FROM cte",
             &caps,
             DatabaseType::Postgres,
@@ -948,7 +964,7 @@ mod tests {
 
     fn assert_postgres_rejected_as_read_only(sql: &str) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, DatabaseType::Postgres);
+        let result = check(sql, &caps, DatabaseType::Postgres);
         assert!(result.is_err(), "expected rejection: {sql}");
         assert!(
             result.unwrap_err().message().contains("Plenum is read-only"),
@@ -993,7 +1009,7 @@ mod tests {
     #[test]
     fn test_postgres_subquery_in_select_allowed() {
         let caps = Capabilities::default();
-        let result = validate_query(
+        let result = check(
             "SELECT * FROM users WHERE id IN (SELECT id FROM admins)",
             &caps,
             DatabaseType::Postgres,
@@ -1006,11 +1022,8 @@ mod tests {
     #[test]
     fn test_postgres_select_into_inside_string_literal_allowed() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "SELECT 'data flowing into target' FROM events",
-            &caps,
-            DatabaseType::Postgres,
-        );
+        let result =
+            check("SELECT 'data flowing into target' FROM events", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
@@ -1068,18 +1081,15 @@ mod tests {
     #[test]
     fn test_mysql_select() {
         let caps = Capabilities::default();
-        let result = validate_query("SELECT * FROM users", &caps, DatabaseType::MySQL);
+        let result = check("SELECT * FROM users", &caps, DatabaseType::MySQL);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_mysql_replace_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "REPLACE INTO users (id, name) VALUES (1, 'test')",
-            &caps,
-            DatabaseType::MySQL,
-        );
+        let result =
+            check("REPLACE INTO users (id, name) VALUES (1, 'test')", &caps, DatabaseType::MySQL);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1087,7 +1097,7 @@ mod tests {
     #[test]
     fn test_mysql_lock_tables_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query("LOCK TABLES users WRITE", &caps, DatabaseType::MySQL);
+        let result = check("LOCK TABLES users WRITE", &caps, DatabaseType::MySQL);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1095,7 +1105,7 @@ mod tests {
     #[test]
     fn test_mysql_show_statement() {
         let caps = Capabilities::default();
-        let result = validate_query("SHOW TABLES", &caps, DatabaseType::MySQL);
+        let result = check("SHOW TABLES", &caps, DatabaseType::MySQL);
         assert!(result.is_ok());
     }
 
@@ -1105,7 +1115,7 @@ mod tests {
     #[test]
     fn test_mysql_select_into_outfile_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
+        let result = check(
             "SELECT * FROM users INTO OUTFILE '/tmp/users_dump.csv'",
             &caps,
             DatabaseType::MySQL,
@@ -1121,7 +1131,7 @@ mod tests {
     fn test_mysql_select_into_outfile_multiline_rejected() {
         let caps = Capabilities::default();
         let sql = "SELECT id, email FROM users\n  INTO OUTFILE '/var/lib/mysql-files/dump.csv'\n  FIELDS TERMINATED BY ','";
-        let result = validate_query(sql, &caps, DatabaseType::MySQL);
+        let result = check(sql, &caps, DatabaseType::MySQL);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1131,7 +1141,7 @@ mod tests {
     #[test]
     fn test_mysql_select_into_dumpfile_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
+        let result = check(
             "SELECT col FROM t WHERE id = 1 INTO DUMPFILE '/tmp/blob.bin'",
             &caps,
             DatabaseType::MySQL,
@@ -1145,11 +1155,8 @@ mod tests {
     #[test]
     fn test_mysql_select_into_user_variable_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "SELECT COUNT(*) INTO @user_count FROM users",
-            &caps,
-            DatabaseType::MySQL,
-        );
+        let result =
+            check("SELECT COUNT(*) INTO @user_count FROM users", &caps, DatabaseType::MySQL);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1159,8 +1166,7 @@ mod tests {
     #[test]
     fn test_mysql_select_into_outfile_lowercase_rejected() {
         let caps = Capabilities::default();
-        let result =
-            validate_query("select * from users into outfile '/tmp/x'", &caps, DatabaseType::MySQL);
+        let result = check("select * from users into outfile '/tmp/x'", &caps, DatabaseType::MySQL);
         assert!(result.is_err());
     }
 
@@ -1169,8 +1175,8 @@ mod tests {
     #[test]
     fn test_mysql_plain_select_still_allowed() {
         let caps = Capabilities::default();
-        assert!(validate_query("SELECT * FROM users", &caps, DatabaseType::MySQL).is_ok());
-        assert!(validate_query("SELECT * FROM outfile_log", &caps, DatabaseType::MySQL).is_ok());
+        assert!(check("SELECT * FROM users", &caps, DatabaseType::MySQL).is_ok());
+        assert!(check("SELECT * FROM outfile_log", &caps, DatabaseType::MySQL).is_ok());
     }
 
     // WITH-CTE path is covered by `is_safe_cte_query`'s INTO keyword scan
@@ -1179,7 +1185,7 @@ mod tests {
     #[test]
     fn test_mysql_with_cte_into_outfile_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query(
+        let result = check(
             "WITH cte AS (SELECT * FROM users) SELECT * FROM cte INTO OUTFILE '/tmp/x'",
             &caps,
             DatabaseType::MySQL,
@@ -1228,21 +1234,21 @@ mod tests {
     #[test]
     fn test_sqlite_select() {
         let caps = Capabilities::default();
-        let result = validate_query("SELECT * FROM users", &caps, DatabaseType::SQLite);
+        let result = check("SELECT * FROM users", &caps, DatabaseType::SQLite);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_sqlite_pragma() {
         let caps = Capabilities::default();
-        let result = validate_query("PRAGMA table_info(users)", &caps, DatabaseType::SQLite);
+        let result = check("PRAGMA table_info(users)", &caps, DatabaseType::SQLite);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_sqlite_vacuum_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query("VACUUM", &caps, DatabaseType::SQLite);
+        let result = check("VACUUM", &caps, DatabaseType::SQLite);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1250,8 +1256,7 @@ mod tests {
     #[test]
     fn test_sqlite_insert_rejected() {
         let caps = Capabilities::default();
-        let result =
-            validate_query("INSERT INTO users (name) VALUES ('test')", &caps, DatabaseType::SQLite);
+        let result = check("INSERT INTO users (name) VALUES ('test')", &caps, DatabaseType::SQLite);
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1266,7 +1271,7 @@ mod tests {
 
     fn assert_sqlite_rejected(sql: &str) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, DatabaseType::SQLite);
+        let result = check(sql, &caps, DatabaseType::SQLite);
         assert!(result.is_err(), "expected SQLite to reject: {sql}");
         let err = result.unwrap_err();
         assert!(
@@ -1278,7 +1283,7 @@ mod tests {
 
     fn assert_sqlite_allowed(sql: &str) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, DatabaseType::SQLite);
+        let result = check(sql, &caps, DatabaseType::SQLite);
         assert!(
             result.is_ok(),
             "expected SQLite to allow: {sql}, got: {}",
@@ -1466,18 +1471,15 @@ mod tests {
     #[test]
     fn test_case_insensitivity() {
         let caps = Capabilities::default();
-        let result = validate_query("select * from users", &caps, DatabaseType::Postgres);
+        let result = check("select * from users", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
     #[test]
     fn test_mixed_case_with_comments() {
         let caps = Capabilities::default();
-        let result = validate_query(
-            "-- Query users\nSeLeCt * FrOm UsErS -- get all",
-            &caps,
-            DatabaseType::Postgres,
-        );
+        let result =
+            check("-- Query users\nSeLeCt * FrOm UsErS -- get all", &caps, DatabaseType::Postgres);
         assert!(result.is_ok());
     }
 
@@ -1488,7 +1490,7 @@ mod tests {
 
     fn assert_multi_statement_rejected(sql: &str, engine: DatabaseType) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, engine);
+        let result = check(sql, &caps, engine);
         assert!(result.is_err(), "expected {engine:?} to reject multi-statement query: {sql}");
         let err = result.unwrap_err();
         assert_eq!(err.error_code(), "INVALID_INPUT", "engine={engine:?}");
@@ -1532,7 +1534,7 @@ mod tests {
 
     fn assert_cte_rejected(sql: &str, engine: DatabaseType) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, engine);
+        let result = check(sql, &caps, engine);
         assert!(result.is_err(), "expected {engine:?} to reject CTE-DML: {sql}");
         let err = result.unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION", "engine={engine:?}");
@@ -1545,7 +1547,7 @@ mod tests {
 
     fn assert_cte_allowed(sql: &str, engine: DatabaseType) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, engine);
+        let result = check(sql, &caps, engine);
         assert!(result.is_ok(), "expected {engine:?} to allow CTE: {sql} (err={:?})", result.err());
     }
 
@@ -1680,60 +1682,54 @@ mod tests {
     #[test]
     fn test_check_only_read_permitted_postgres() {
         let caps = Capabilities::default();
-        assert!(
-            validate_query("SELECT id, email FROM users", &caps, DatabaseType::Postgres).is_ok()
-        );
+        assert!(check("SELECT id, email FROM users", &caps, DatabaseType::Postgres).is_ok());
     }
 
     #[test]
     fn test_check_only_write_rejected_postgres() {
         let caps = Capabilities::default();
-        let err =
-            validate_query("INSERT INTO users (name) VALUES ('x')", &caps, DatabaseType::Postgres)
-                .unwrap_err();
+        let err = check("INSERT INTO users (name) VALUES ('x')", &caps, DatabaseType::Postgres)
+            .unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
     #[test]
     fn test_check_only_ddl_rejected_postgres() {
         let caps = Capabilities::default();
-        let err =
-            validate_query("CREATE TABLE t (id INT)", &caps, DatabaseType::Postgres).unwrap_err();
+        let err = check("CREATE TABLE t (id INT)", &caps, DatabaseType::Postgres).unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
     #[test]
     fn test_check_only_read_permitted_mysql() {
         let caps = Capabilities::default();
-        assert!(validate_query("SELECT id FROM users", &caps, DatabaseType::MySQL).is_ok());
+        assert!(check("SELECT id FROM users", &caps, DatabaseType::MySQL).is_ok());
     }
 
     #[test]
     fn test_check_only_write_rejected_mysql() {
         let caps = Capabilities::default();
-        let err = validate_query("DELETE FROM users WHERE id = 1", &caps, DatabaseType::MySQL)
-            .unwrap_err();
+        let err = check("DELETE FROM users WHERE id = 1", &caps, DatabaseType::MySQL).unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
     #[test]
     fn test_check_only_ddl_rejected_mysql() {
         let caps = Capabilities::default();
-        let err = validate_query("DROP TABLE users", &caps, DatabaseType::MySQL).unwrap_err();
+        let err = check("DROP TABLE users", &caps, DatabaseType::MySQL).unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
     #[test]
     fn test_check_only_read_permitted_sqlite() {
         let caps = Capabilities::default();
-        assert!(validate_query("SELECT * FROM items", &caps, DatabaseType::SQLite).is_ok());
+        assert!(check("SELECT * FROM items", &caps, DatabaseType::SQLite).is_ok());
     }
 
     #[test]
     fn test_check_only_write_rejected_sqlite() {
         let caps = Capabilities::default();
-        let err =
-            validate_query("UPDATE items SET qty = 0", &caps, DatabaseType::SQLite).unwrap_err();
+        let err = check("UPDATE items SET qty = 0", &caps, DatabaseType::SQLite).unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
@@ -1741,8 +1737,7 @@ mod tests {
     fn test_check_only_ddl_rejected_sqlite() {
         let caps = Capabilities::default();
         let err =
-            validate_query("ALTER TABLE items ADD COLUMN x TEXT", &caps, DatabaseType::SQLite)
-                .unwrap_err();
+            check("ALTER TABLE items ADD COLUMN x TEXT", &caps, DatabaseType::SQLite).unwrap_err();
         assert_eq!(err.error_code(), "CAPABILITY_VIOLATION");
     }
 
@@ -1750,7 +1745,7 @@ mod tests {
     fn test_check_only_empty_rejected_all_engines() {
         let caps = Capabilities::default();
         for engine in [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite] {
-            let err = validate_query("", &caps, engine).unwrap_err();
+            let err = check("", &caps, engine).unwrap_err();
             assert_eq!(err.error_code(), "INVALID_INPUT", "engine={engine:?}");
         }
     }
@@ -1759,7 +1754,7 @@ mod tests {
     fn test_check_only_multi_statement_rejected_all_engines() {
         let caps = Capabilities::default();
         for engine in [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite] {
-            let err = validate_query("SELECT 1; SELECT 2", &caps, engine).unwrap_err();
+            let err = check("SELECT 1; SELECT 2", &caps, engine).unwrap_err();
             assert_eq!(err.error_code(), "INVALID_INPUT", "engine={engine:?}");
         }
     }
@@ -1784,13 +1779,13 @@ mod tests {
 
     fn assert_allowed(sql: &str, engine: DatabaseType) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, engine);
+        let result = check(sql, &caps, engine);
         assert!(result.is_ok(), "expected {engine:?} to allow: {sql} (err={:?})", result.err());
     }
 
     fn assert_rejected(sql: &str, engine: DatabaseType) {
         let caps = Capabilities::default();
-        let result = validate_query(sql, &caps, engine);
+        let result = check(sql, &caps, engine);
         assert!(result.is_err(), "expected {engine:?} to reject: {sql}");
         assert_eq!(
             result.unwrap_err().error_code(),
@@ -1993,7 +1988,7 @@ mod tests {
     #[test]
     fn test_duckdb_multi_statement_rejected() {
         let caps = Capabilities::default();
-        let result = validate_query("SELECT 1; DROP TABLE users", &caps, DatabaseType::DuckDB);
+        let result = check("SELECT 1; DROP TABLE users", &caps, DatabaseType::DuckDB);
         assert!(result.is_err());
     }
 }

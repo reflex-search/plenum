@@ -47,17 +47,9 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use crate::config::{ConfigLocation, KeychainEntry, StoredConnection};
-use crate::{parse_dsn, redact_dsn, Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType};
+use crate::{parse_dsn, redact_dsn, Capabilities, ConnectionConfig, DatabaseType};
 
 // Import database engines
-#[cfg(feature = "duckdb")]
-use crate::engine::duckdb::DuckDbEngine;
-#[cfg(feature = "mysql")]
-use crate::engine::mysql::MySqlEngine;
-#[cfg(feature = "postgres")]
-use crate::engine::postgres::PostgresEngine;
-#[cfg(feature = "sqlite")]
-use crate::engine::sqlite::SqliteEngine;
 
 // ============================================================================
 // Connection Binding (captured at server registration)
@@ -648,43 +640,9 @@ async fn tool_connect(args: &Value, binding: &McpBinding) -> Result<Value> {
 
     let (config, _is_readonly) = resolve_connection_from_args(args, binding)?;
 
-    let connection_info = match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::validate_connection(&config)
-            .await
-            .map_err(|e| anyhow!("SQLite connection test failed: {e}"))?,
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => {
-            return Err(anyhow!("SQLite engine not enabled. Build with --features sqlite"));
-        }
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => PostgresEngine::validate_connection(&config)
-            .await
-            .map_err(|e| anyhow!("PostgreSQL connection test failed: {e}"))?,
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => {
-            return Err(anyhow!("PostgreSQL engine not enabled. Build with --features postgres"));
-        }
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::validate_connection(&config)
-            .await
-            .map_err(|e| anyhow!("MySQL connection test failed: {e}"))?,
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => {
-            return Err(anyhow!("MySQL engine not enabled. Build with --features mysql"));
-        }
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::validate_connection(&config)
-            .await
-            .map_err(|e| anyhow!("DuckDB connection test failed: {e}"))?,
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => {
-            return Err(anyhow!("DuckDB engine not enabled. Build with --features duckdb"));
-        }
-    };
+    let connection_info = crate::engine::validate_connection(&config)
+        .await
+        .map_err(|e| anyhow!("{} connection test failed: {e}", config.engine))?;
 
     CallToolResult::success(connection_info)
 }
@@ -791,43 +749,9 @@ async fn tool_introspect(args: &Value, binding: &McpBinding) -> Result<Value> {
     let operation = parse_introspect_operation(args)?;
 
     // Call engine's introspect method (opens and closes connection)
-    let result = match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::introspect(&config, &operation, database, schema)
-            .await
-            .map_err(|e| anyhow!("SQLite introspection failed: {e}"))?,
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => {
-            return Err(anyhow!("SQLite engine not enabled. Build with --features sqlite"));
-        }
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => PostgresEngine::introspect(&config, &operation, database, schema)
-            .await
-            .map_err(|e| anyhow!("PostgreSQL introspection failed: {e}"))?,
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => {
-            return Err(anyhow!("PostgreSQL engine not enabled. Build with --features postgres"));
-        }
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::introspect(&config, &operation, database, schema)
-            .await
-            .map_err(|e| anyhow!("MySQL introspection failed: {e}"))?,
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => {
-            return Err(anyhow!("MySQL engine not enabled. Build with --features mysql"));
-        }
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::introspect(&config, &operation, database, schema)
-            .await
-            .map_err(|e| anyhow!("DuckDB introspection failed: {e}"))?,
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => {
-            return Err(anyhow!("DuckDB engine not enabled. Build with --features duckdb"));
-        }
-    };
+    let result = crate::engine::introspect(&config, &operation, database, schema)
+        .await
+        .map_err(|e| anyhow!("{} introspection failed: {e}", config.engine))?;
 
     CallToolResult::success(result)
 }
@@ -951,7 +875,7 @@ async fn tool_query(args: &Value, binding: &McpBinding) -> Result<Value> {
         Capabilities { max_rows, max_bytes: None, timeout_ms, offset: None, explain_format };
 
     // Validate query is read-only (pre-execution check)
-    crate::validate_query(sql, &capabilities, config.engine).map_err(|e| anyhow!("{e}"))?;
+    let checked_sql = crate::ReadOnlySql::check(sql, config.engine).map_err(|e| anyhow!("{e}"))?;
 
     // check_only: return verdict without opening a database connection
     if check_only {
@@ -961,7 +885,9 @@ async fn tool_query(args: &Value, binding: &McpBinding) -> Result<Value> {
     }
 
     // Execute query (opens and closes connection)
-    let mut query_result = execute_query(&config, sql, &capabilities).await?;
+    let mut query_result = crate::engine::execute(&config, &checked_sql, &[], &capabilities)
+        .await
+        .map_err(|e| anyhow!("{} query failed: {e}", config.engine))?;
 
     // Apply byte budget post-engine (row-boundary truncation)
     if let Some(max_b) = max_bytes {
@@ -1251,98 +1177,6 @@ fn resolve_from_binding(binding: &McpBinding) -> Result<(ConnectionConfig, bool)
             anyhow!("Failed to resolve bound connection: {e}")
         }
     })
-}
-
-/// Validate database connection
-///
-/// Opens a connection, validates it, and immediately closes it.
-/// This function is stateless - no connection persists after it returns.
-async fn validate_connection(config: &ConnectionConfig) -> Result<crate::ConnectionInfo> {
-    match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::validate_connection(config)
-            .await
-            .map_err(|e| anyhow!("SQLite connection failed: {e}")),
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => {
-            Err(anyhow!("SQLite engine not enabled. Build with --features sqlite"))
-        }
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => PostgresEngine::validate_connection(config)
-            .await
-            .map_err(|e| anyhow!("PostgreSQL connection failed: {e}")),
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => {
-            Err(anyhow!("PostgreSQL engine not enabled. Build with --features postgres"))
-        }
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::validate_connection(config)
-            .await
-            .map_err(|e| anyhow!("MySQL connection failed: {e}")),
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => {
-            Err(anyhow!("MySQL engine not enabled. Build with --features mysql"))
-        }
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::validate_connection(config)
-            .await
-            .map_err(|e| anyhow!("DuckDB connection failed: {e}")),
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => {
-            Err(anyhow!("DuckDB engine not enabled. Build with --features duckdb"))
-        }
-    }
-}
-
-/// Execute query
-///
-/// Opens a connection, executes query, and immediately closes it.
-/// This function is stateless - no connection persists after it returns.
-async fn execute_query(
-    config: &ConnectionConfig,
-    sql: &str,
-    capabilities: &Capabilities,
-) -> Result<crate::QueryResult> {
-    match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::execute(config, sql, &[], capabilities)
-            .await
-            .map_err(|e| anyhow!("SQLite query failed: {e}")),
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => {
-            Err(anyhow!("SQLite engine not enabled. Build with --features sqlite"))
-        }
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => PostgresEngine::execute(config, sql, &[], capabilities)
-            .await
-            .map_err(|e| anyhow!("PostgreSQL query failed: {e}")),
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => {
-            Err(anyhow!("PostgreSQL engine not enabled. Build with --features postgres"))
-        }
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::execute(config, sql, &[], capabilities)
-            .await
-            .map_err(|e| anyhow!("MySQL query failed: {e}")),
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => {
-            Err(anyhow!("MySQL engine not enabled. Build with --features mysql"))
-        }
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::execute(config, sql, &[], capabilities)
-            .await
-            .map_err(|e| anyhow!("DuckDB query failed: {e}")),
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => {
-            Err(anyhow!("DuckDB engine not enabled. Build with --features duckdb"))
-        }
-    }
 }
 
 // ============================================================================

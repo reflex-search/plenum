@@ -20,10 +20,10 @@ use rusqlite::{Connection, OpenFlags, Row};
 use std::collections::HashMap; // Used for grouping foreign keys during introspection
 use std::time::{Duration, Instant};
 
-use crate::capability::{strip_explain_prefix, validate_query};
+use crate::capability::ReadOnlySql;
 use crate::engine::{
-    is_explain_query, Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine,
-    DatabaseType, ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IntrospectOperation,
+    Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IntrospectOperation,
     IntrospectResult, QueryResult, TableInfo,
 };
 use crate::error::{PlenumError, Result};
@@ -157,7 +157,7 @@ impl DatabaseEngine for SqliteEngine {
 
     async fn execute(
         config: &ConnectionConfig,
-        query: &str,
+        sql: &ReadOnlySql,
         params: &[serde_json::Value],
         caps: &Capabilities,
     ) -> Result<QueryResult> {
@@ -169,8 +169,13 @@ impl DatabaseEngine for SqliteEngine {
             )));
         }
 
-        // Validate query against capabilities
-        validate_query(query, caps, DatabaseType::SQLite)?;
+        if sql.engine() != DatabaseType::SQLite {
+            return Err(PlenumError::invalid_input(format!(
+                "SQL was checked for {}, not sqlite",
+                sql.engine()
+            )));
+        }
+        let query = sql.as_str();
 
         // Extract file path
         let file_path = config
@@ -207,13 +212,12 @@ impl DatabaseEngine for SqliteEngine {
 
         // Structured explain path: rewrite to EXPLAIN QUERY PLAN, normalize the plan tree.
         if caps.explain_format == Some(ExplainFormat::Structured) {
-            if !is_explain_query(query) {
-                return Err(PlenumError::invalid_input(
+            let inner = sql.explained_statement().ok_or_else(|| {
+                PlenumError::invalid_input(
                     "--explain-format structured requires an EXPLAIN statement; \
                      non-EXPLAIN queries must omit this flag",
-                ));
-            }
-            let inner = strip_explain_prefix(query);
+                )
+            })?;
             let start = Instant::now();
             let plan = execute_structured_explain_sqlite(&conn, &inner)?;
             let elapsed = start.elapsed();
@@ -1038,7 +1042,7 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
-        let result = SqliteEngine::execute(&config, "SELECT * FROM users", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT * FROM users", &[], &caps).await;
         assert!(result.is_ok());
 
         let query_result = result.unwrap();
@@ -1063,9 +1067,13 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
-        let result =
-            SqliteEngine::execute(&config, "INSERT INTO users (name) VALUES ('Bob')", &[], &caps)
-                .await;
+        let result = crate::engine::execute_sql(
+            &config,
+            "INSERT INTO users (name) VALUES ('Bob')",
+            &[],
+            &caps,
+        )
+        .await;
 
         assert!(result.is_err());
         let error_message = result.unwrap_err().message();
@@ -1091,7 +1099,7 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "UPDATE users SET name = 'Bob' WHERE id = 1",
             &[],
@@ -1119,7 +1127,7 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "CREATE TABLE users (id INTEGER PRIMARY KEY)",
             &[],
@@ -1152,7 +1160,7 @@ mod tests {
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
         let result =
-            SqliteEngine::execute(&config, "DELETE FROM users WHERE id = 1", &[], &caps).await;
+            crate::engine::execute_sql(&config, "DELETE FROM users WHERE id = 1", &[], &caps).await;
 
         assert!(result.is_err());
         let error_message = result.unwrap_err().message();
@@ -1181,7 +1189,7 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities { max_rows: Some(5), ..Capabilities::default() };
-        let result = SqliteEngine::execute(&config, "SELECT * FROM users", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT * FROM users", &[], &caps).await;
 
         assert!(result.is_ok());
         let query_result = result.unwrap();
@@ -1225,7 +1233,8 @@ mod tests {
 
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let caps = Capabilities::default();
-        let result = SqliteEngine::execute(&config, "SELECT * FROM test_types", &[], &caps).await;
+        let result =
+            crate::engine::execute_sql(&config, "SELECT * FROM test_types", &[], &caps).await;
 
         assert!(result.is_ok());
         let query_result = result.unwrap();
@@ -1321,7 +1330,7 @@ mod tests {
             conn.execute("CREATE TABLE t (id INTEGER)", []).expect("Failed to create table");
         }
 
-        // Open with the same read-only flags that SqliteEngine::execute() uses.
+        // Open with the same read-only flags that crate::engine::execute_sql() uses.
         let path_str = temp_file.to_str().unwrap();
         let conn = open_connection(path_str, true).expect("Failed to open read-only connection");
 
@@ -1500,7 +1509,7 @@ mod tests {
                    (VALUES(1) UNION ALL SELECT x+1 FROM cnt WHERE x < 1000000000) \
                    SELECT count(*) FROM cnt";
 
-        let result = SqliteEngine::execute(&config, sql, &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, sql, &[], &caps).await;
 
         assert!(result.is_err(), "Expected a timeout error but got Ok");
         let err = result.unwrap_err();
@@ -1533,7 +1542,7 @@ mod tests {
         }
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let params = vec![serde_json::json!(1)];
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT name FROM t WHERE id = ?",
             &params,
@@ -1559,7 +1568,7 @@ mod tests {
         }
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let params = vec![serde_json::json!("bob")];
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT id FROM t WHERE name = ?",
             &params,
@@ -1587,7 +1596,7 @@ mod tests {
         }
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let params = vec![serde_json::json!(7.5), serde_json::json!(9.0)];
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT name FROM t WHERE score >= ? AND score <= ? ORDER BY score",
             &params,
@@ -1615,7 +1624,7 @@ mod tests {
         // SQLite: "col IS ?" with NULL doesn't work the same as IS NULL; use IS NULL directly.
         // Instead verify that binding NULL as a text param filters correctly.
         let params = vec![serde_json::json!("present")];
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT id FROM t WHERE val = ?",
             &params,
@@ -1641,7 +1650,7 @@ mod tests {
         }
         let config = ConnectionConfig::sqlite(temp_file.clone());
         let params = vec![serde_json::json!("supersecret")];
-        let result = SqliteEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT id FROM t WHERE secret = ?",
             &params,
@@ -1663,7 +1672,8 @@ mod tests {
         let params = vec![serde_json::json!(42), serde_json::json!("evil")];
         let caps = Capabilities::default();
         let result =
-            SqliteEngine::execute(&config, "INSERT INTO t VALUES (?, ?)", &params, &caps).await;
+            crate::engine::execute_sql(&config, "INSERT INTO t VALUES (?, ?)", &params, &caps)
+                .await;
         assert!(result.is_err(), "write must be rejected even with params");
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }

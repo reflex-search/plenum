@@ -197,6 +197,17 @@ fn run_password_command(command: &str) -> Result<String> {
     Ok(password)
 }
 
+/// Read a non-empty value from exactly the named environment variable.
+pub fn read_env(var: &str) -> Result<String> {
+    match std::env::var(var) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        Ok(_) => {
+            Err(PlenumError::invalid_input(format!("Environment variable {var} is set but empty")))
+        }
+        Err(_) => Err(PlenumError::invalid_input(format!("Environment variable {var} is not set"))),
+    }
+}
+
 /// Look up a password from the platform OS keychain.
 ///
 /// Uses the `keyring` crate (macOS Keychain, Windows Credential Manager, Linux Secret Service).

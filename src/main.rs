@@ -15,20 +15,9 @@ use std::time::Instant;
 
 use plenum::engine::{SslMode, TlsConfig};
 use plenum::{
-    parse_dsn, redact_dsn, Capabilities, ConfigLocation, ConnectionConfig, DatabaseEngine,
-    DatabaseType, ErrorEnvelope, ExplainFormat, KeychainEntry, Metadata, PlenumError, Result,
-    SuccessEnvelope,
+    parse_dsn, redact_dsn, Capabilities, ConfigLocation, ConnectionConfig, DatabaseType,
+    ErrorEnvelope, ExplainFormat, KeychainEntry, Metadata, PlenumError, Result, SuccessEnvelope,
 };
-
-// Import database engines
-#[cfg(feature = "duckdb")]
-use plenum::engine::duckdb::DuckDbEngine;
-#[cfg(feature = "mysql")]
-use plenum::engine::mysql::MySqlEngine;
-#[cfg(feature = "postgres")]
-use plenum::engine::postgres::PostgresEngine;
-#[cfg(feature = "sqlite")]
-use plenum::engine::sqlite::SqliteEngine;
 
 /// Resolved arguments for `plenum connect`, produced by the interactive picker,
 /// interactive wizard, or non-interactive flag path and consumed by the save step.
@@ -952,35 +941,7 @@ async fn handle_connect_test(
     };
 
     // Open, validate, and immediately close the connection
-    let result = match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::validate_connection(&config).await,
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => Err(PlenumError::invalid_input(
-            "SQLite engine not enabled. Build with --features sqlite to enable SQLite support.",
-        )),
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => PostgresEngine::validate_connection(&config).await,
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => Err(PlenumError::invalid_input(
-            "PostgreSQL engine not enabled. Build with --features postgres to enable PostgreSQL support.",
-        )),
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::validate_connection(&config).await,
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => Err(PlenumError::invalid_input(
-            "MySQL engine not enabled. Build with --features mysql to enable MySQL support.",
-        )),
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::validate_connection(&config).await,
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => Err(PlenumError::invalid_input(
-            "DuckDB engine not enabled. Build with --features duckdb to enable DuckDB support.",
-        )),
-    };
+    let result = plenum::engine::validate_connection(&config).await;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
@@ -1672,67 +1633,13 @@ async fn handle_introspect(
             }
         };
 
-        let introspect_result = match config.engine {
-            #[cfg(feature = "sqlite")]
-            DatabaseType::SQLite => {
-                SqliteEngine::introspect(
-                    &config,
-                    &operation,
-                    target_database.as_deref(),
-                    schema.as_deref(),
-                )
-                .await
-            }
-            #[cfg(not(feature = "sqlite"))]
-            DatabaseType::SQLite => Err(PlenumError::invalid_input(
-                "SQLite engine not enabled. Build with --features sqlite to enable SQLite support.",
-            )),
-
-            #[cfg(feature = "postgres")]
-            DatabaseType::Postgres => {
-                PostgresEngine::introspect(
-                    &config,
-                    &operation,
-                    target_database.as_deref(),
-                    schema.as_deref(),
-                )
-                .await
-            }
-            #[cfg(not(feature = "postgres"))]
-            DatabaseType::Postgres => Err(PlenumError::invalid_input(
-                "PostgreSQL engine not enabled. Build with --features postgres to enable PostgreSQL support.",
-            )),
-
-            #[cfg(feature = "mysql")]
-            DatabaseType::MySQL => {
-                MySqlEngine::introspect(
-                    &config,
-                    &operation,
-                    target_database.as_deref(),
-                    schema.as_deref(),
-                )
-                .await
-            }
-            #[cfg(not(feature = "mysql"))]
-            DatabaseType::MySQL => Err(PlenumError::invalid_input(
-                "MySQL engine not enabled. Build with --features mysql to enable MySQL support.",
-            )),
-
-            #[cfg(feature = "duckdb")]
-            DatabaseType::DuckDB => {
-                DuckDbEngine::introspect(
-                    &config,
-                    &operation,
-                    target_database.as_deref(),
-                    schema.as_deref(),
-                )
-                .await
-            }
-            #[cfg(not(feature = "duckdb"))]
-            DatabaseType::DuckDB => Err(PlenumError::invalid_input(
-                "DuckDB engine not enabled. Build with --features duckdb to enable DuckDB support.",
-            )),
-        };
+        let introspect_result = plenum::engine::introspect(
+            &config,
+            &operation,
+            target_database.as_deref(),
+            schema.as_deref(),
+        )
+        .await;
 
         match introspect_result {
             Ok(introspect_result) => {
@@ -1881,8 +1788,8 @@ async fn handle_query(
         .collect();
 
     // Validate query is read-only
-    match plenum::validate_query(&sql_text, &capabilities, config.engine) {
-        Ok(()) => {
+    let checked_sql = match plenum::ReadOnlySql::check(&sql_text, config.engine) {
+        Ok(checked) => {
             if check_only {
                 let elapsed_ms = start.elapsed().as_millis() as u64;
                 let data = serde_json::json!({ "would_execute": true, "category": "read" });
@@ -1895,60 +1802,18 @@ async fn handle_query(
                 output_success(&envelope);
                 return Ok(());
             }
+            checked
         }
         Err(e) => {
             let envelope = ErrorEnvelope::from_error(config.engine.as_str(), "query", &e);
             output_error(&envelope);
             return Err(1);
         }
-    }
+    };
 
     // Call appropriate database engine for query execution
-    let execute_result = match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => {
-            SqliteEngine::execute(&config, &sql_text, &params, &capabilities).await
-        }
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => {
-            Err(PlenumError::invalid_input(
-                "SQLite engine not enabled. Build with --features sqlite to enable SQLite support."
-            ))
-        }
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => {
-            PostgresEngine::execute(&config, &sql_text, &params, &capabilities).await
-        }
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => {
-            Err(PlenumError::invalid_input(
-                "PostgreSQL engine not enabled. Build with --features postgres to enable PostgreSQL support."
-            ))
-        }
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => {
-            MySqlEngine::execute(&config, &sql_text, &params, &capabilities).await
-        }
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => {
-            Err(PlenumError::invalid_input(
-                "MySQL engine not enabled. Build with --features mysql to enable MySQL support."
-            ))
-        }
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => {
-            DuckDbEngine::execute(&config, &sql_text, &params, &capabilities).await
-        }
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => {
-            Err(PlenumError::invalid_input(
-                "DuckDB engine not enabled. Build with --features duckdb to enable DuckDB support."
-            ))
-        }
-    };
+    let execute_result =
+        plenum::engine::execute(&config, &checked_sql, &params, &capabilities).await;
 
     match execute_result {
         Ok(mut query_result) => {
@@ -2050,17 +1915,6 @@ fn output_error(envelope: &ErrorEnvelope) {
             std::process::exit(2);
         }
     }
-}
-
-/// Measure execution time of a function
-fn measure_execution<F, T>(f: F) -> (std::result::Result<T, PlenumError>, u64)
-where
-    F: FnOnce() -> std::result::Result<T, PlenumError>,
-{
-    let start = Instant::now();
-    let result = f();
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-    (result, elapsed_ms)
 }
 
 /// Build an `Option<TlsConfig>` from raw CLI SSL args.

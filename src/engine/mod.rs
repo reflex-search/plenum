@@ -15,6 +15,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::capability::ReadOnlySql;
+#[cfg(not(all(
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "mysql",
+    feature = "duckdb"
+)))]
+use crate::error::PlenumError;
 use crate::error::Result;
 
 /// TLS/SSL mode for database connections
@@ -264,11 +272,6 @@ pub struct ExplainPlanNode {
     pub estimated_cost: Option<f64>,
     /// Child plan nodes (empty for leaf nodes)
     pub children: Vec<Self>,
-}
-
-/// Return `true` when `sql` opens with the `EXPLAIN` keyword (case-insensitive).
-pub(crate) fn is_explain_query(sql: &str) -> bool {
-    sql.trim().to_uppercase().starts_with("EXPLAIN")
 }
 
 /// Query execution capabilities
@@ -688,10 +691,125 @@ pub trait DatabaseEngine {
     /// when the query has no placeholders.
     fn execute(
         config: &ConnectionConfig,
-        query: &str,
+        sql: &ReadOnlySql,
         params: &[serde_json::Value],
         caps: &Capabilities,
     ) -> impl std::future::Future<Output = Result<QueryResult>> + Send;
+}
+
+#[cfg(not(all(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb")))]
+fn engine_not_enabled(engine: DatabaseType) -> PlenumError {
+    PlenumError::invalid_input(format!(
+        "Engine '{engine}' is not enabled. Build with --features {engine}."
+    ))
+}
+
+/// Open, validate and close a connection on the engine named by `config`.
+///
+/// # Errors
+/// Returns the engine's structured error, or `INVALID_INPUT` when it is not compiled in.
+pub async fn validate_connection(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+    match config.engine {
+        #[cfg(feature = "sqlite")]
+        DatabaseType::SQLite => sqlite::SqliteEngine::validate_connection(config).await,
+        #[cfg(not(feature = "sqlite"))]
+        DatabaseType::SQLite => Err(engine_not_enabled(DatabaseType::SQLite)),
+        #[cfg(feature = "postgres")]
+        DatabaseType::Postgres => postgres::PostgresEngine::validate_connection(config).await,
+        #[cfg(not(feature = "postgres"))]
+        DatabaseType::Postgres => Err(engine_not_enabled(DatabaseType::Postgres)),
+        #[cfg(feature = "mysql")]
+        DatabaseType::MySQL => mysql::MySqlEngine::validate_connection(config).await,
+        #[cfg(not(feature = "mysql"))]
+        DatabaseType::MySQL => Err(engine_not_enabled(DatabaseType::MySQL)),
+        #[cfg(feature = "duckdb")]
+        DatabaseType::DuckDB => duckdb::DuckDbEngine::validate_connection(config).await,
+        #[cfg(not(feature = "duckdb"))]
+        DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+    }
+}
+
+/// Run an introspection operation on the engine named by `config`.
+///
+/// # Errors
+/// Returns the engine's structured error, or `INVALID_INPUT` when it is not compiled in.
+pub async fn introspect(
+    config: &ConnectionConfig,
+    operation: &IntrospectOperation,
+    database: Option<&str>,
+    schema: Option<&str>,
+) -> Result<IntrospectResult> {
+    match config.engine {
+        #[cfg(feature = "sqlite")]
+        DatabaseType::SQLite => {
+            sqlite::SqliteEngine::introspect(config, operation, database, schema).await
+        }
+        #[cfg(not(feature = "sqlite"))]
+        DatabaseType::SQLite => Err(engine_not_enabled(DatabaseType::SQLite)),
+        #[cfg(feature = "postgres")]
+        DatabaseType::Postgres => {
+            postgres::PostgresEngine::introspect(config, operation, database, schema).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        DatabaseType::Postgres => Err(engine_not_enabled(DatabaseType::Postgres)),
+        #[cfg(feature = "mysql")]
+        DatabaseType::MySQL => {
+            mysql::MySqlEngine::introspect(config, operation, database, schema).await
+        }
+        #[cfg(not(feature = "mysql"))]
+        DatabaseType::MySQL => Err(engine_not_enabled(DatabaseType::MySQL)),
+        #[cfg(feature = "duckdb")]
+        DatabaseType::DuckDB => {
+            duckdb::DuckDbEngine::introspect(config, operation, database, schema).await
+        }
+        #[cfg(not(feature = "duckdb"))]
+        DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+    }
+}
+
+/// Execute checked SQL on the engine named by `config`.
+///
+/// # Errors
+/// Returns the engine's structured error, or `INVALID_INPUT` when it is not compiled in.
+pub async fn execute(
+    config: &ConnectionConfig,
+    sql: &ReadOnlySql,
+    params: &[serde_json::Value],
+    caps: &Capabilities,
+) -> Result<QueryResult> {
+    match config.engine {
+        #[cfg(feature = "sqlite")]
+        DatabaseType::SQLite => sqlite::SqliteEngine::execute(config, sql, params, caps).await,
+        #[cfg(not(feature = "sqlite"))]
+        DatabaseType::SQLite => Err(engine_not_enabled(DatabaseType::SQLite)),
+        #[cfg(feature = "postgres")]
+        DatabaseType::Postgres => {
+            postgres::PostgresEngine::execute(config, sql, params, caps).await
+        }
+        #[cfg(not(feature = "postgres"))]
+        DatabaseType::Postgres => Err(engine_not_enabled(DatabaseType::Postgres)),
+        #[cfg(feature = "mysql")]
+        DatabaseType::MySQL => mysql::MySqlEngine::execute(config, sql, params, caps).await,
+        #[cfg(not(feature = "mysql"))]
+        DatabaseType::MySQL => Err(engine_not_enabled(DatabaseType::MySQL)),
+        #[cfg(feature = "duckdb")]
+        DatabaseType::DuckDB => duckdb::DuckDbEngine::execute(config, sql, params, caps).await,
+        #[cfg(not(feature = "duckdb"))]
+        DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+    }
+}
+
+/// Check `sql` for the configured engine, then execute it.
+///
+/// # Errors
+/// Returns `CAPABILITY_VIOLATION` when the check fails, otherwise as [`execute`].
+pub async fn execute_sql(
+    config: &ConnectionConfig,
+    sql: &str,
+    params: &[serde_json::Value],
+    caps: &Capabilities,
+) -> Result<QueryResult> {
+    execute(config, &ReadOnlySql::check(sql, config.engine)?, params, caps).await
 }
 
 /// Change to a column's properties between two schemas

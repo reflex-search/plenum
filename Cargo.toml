@@ -87,7 +87,12 @@ all-engines = ["postgres", "mysql", "sqlite", "duckdb"]
 pretty_assertions = "1.4"  # Better test output formatting
 insta = "1.34"             # Snapshot testing for JSON output validation
 criterion = "0.5"          # Benchmarking framework
+proptest = "1"             # Property tests with a fixed seed
+stateright = "0.31"        # Model checking of concurrent state
 rusqlite = { version = "0.32", features = ["bundled"] }  # Create SQLite test fixtures
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 # The profile that 'dist' will build with
 [profile.dist]

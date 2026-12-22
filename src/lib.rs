@@ -39,7 +39,7 @@ pub mod mcp;
 pub mod output; // JSON output envelopes (Phase 1.2) // MCP server (Phase 7) - Manual JSON-RPC 2.0 implementation
 
 // Re-export commonly used types for convenience
-pub use capability::validate_query;
+pub use capability::ReadOnlySql;
 pub use config::{
     list_connections, list_connections_for_project, list_connections_raw, resolve_connection,
     resolve_connection_in_project, save_connection, save_connection_in_project, ConfigLocation,

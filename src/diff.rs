@@ -7,60 +7,11 @@
 use std::collections::BTreeMap;
 
 use crate::engine::{
-    ColumnChange, ColumnInfo, ConnectionConfig, DatabaseEngine, DatabaseType, DefinitionChange,
-    ForeignKeyInfo, IndexInfo, IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff,
-    TableDiff, TableFields, TableInfo, ViewDiff, ViewInfo,
+    ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, ForeignKeyInfo, IndexInfo,
+    IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableFields,
+    TableInfo, ViewDiff, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
-
-#[cfg(feature = "duckdb")]
-use crate::engine::duckdb::DuckDbEngine;
-#[cfg(feature = "mysql")]
-use crate::engine::mysql::MySqlEngine;
-#[cfg(feature = "postgres")]
-use crate::engine::postgres::PostgresEngine;
-#[cfg(feature = "sqlite")]
-use crate::engine::sqlite::SqliteEngine;
-
-/// Dispatch an introspect operation to the appropriate engine.
-async fn engine_introspect(
-    config: &ConnectionConfig,
-    operation: &IntrospectOperation,
-    database: Option<&str>,
-    schema: Option<&str>,
-) -> Result<IntrospectResult> {
-    match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => Err(PlenumError::invalid_input(
-            "SQLite engine not enabled. Build with --features sqlite.",
-        )),
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => {
-            PostgresEngine::introspect(config, operation, database, schema).await
-        }
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => Err(PlenumError::invalid_input(
-            "PostgreSQL engine not enabled. Build with --features postgres.",
-        )),
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => Err(PlenumError::invalid_input(
-            "MySQL engine not enabled. Build with --features mysql.",
-        )),
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => Err(PlenumError::invalid_input(
-            "DuckDB engine not enabled. Build with --features duckdb.",
-        )),
-    }
-}
 
 /// Gather all tables with full details visible to a connection.
 async fn gather_tables(
@@ -69,7 +20,8 @@ async fn gather_tables(
     schema: Option<&str>,
 ) -> Result<Vec<TableInfo>> {
     let list =
-        engine_introspect(config, &IntrospectOperation::ListTables, database, schema).await?;
+        crate::engine::introspect(config, &IntrospectOperation::ListTables, database, schema)
+            .await?;
     let IntrospectResult::TableList { tables: names } = list else {
         return Err(PlenumError::engine_error(
             config.engine.as_str(),
@@ -81,7 +33,7 @@ async fn gather_tables(
     for name in names {
         let op =
             IntrospectOperation::TableDetails { name: name.clone(), fields: TableFields::all() };
-        let detail = engine_introspect(config, &op, database, schema).await?;
+        let detail = crate::engine::introspect(config, &op, database, schema).await?;
         match detail {
             IntrospectResult::TableDetails { table } => tables.push(table),
             _ => {
@@ -101,7 +53,8 @@ async fn gather_views(
     database: Option<&str>,
     schema: Option<&str>,
 ) -> Result<Vec<ViewInfo>> {
-    let list = engine_introspect(config, &IntrospectOperation::ListViews, database, schema).await?;
+    let list = crate::engine::introspect(config, &IntrospectOperation::ListViews, database, schema)
+        .await?;
     let IntrospectResult::ViewList { views: names } = list else {
         return Err(PlenumError::engine_error(
             config.engine.as_str(),
@@ -112,7 +65,7 @@ async fn gather_views(
     let mut views = Vec::with_capacity(names.len());
     for name in names {
         let op = IntrospectOperation::ViewDetails { name: name.clone() };
-        let detail = engine_introspect(config, &op, database, schema).await?;
+        let detail = crate::engine::introspect(config, &op, database, schema).await?;
         match detail {
             IntrospectResult::ViewDetails { view } => views.push(view),
             _ => {

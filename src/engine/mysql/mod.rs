@@ -23,12 +23,11 @@ use mysql_async::{prelude::*, Conn, OptsBuilder, Params, Row, SslOpts, Value};
 use std::collections::HashMap; // Used for grouping foreign keys during introspection
 use std::time::{Duration, Instant};
 
-use crate::capability::{strip_explain_prefix, validate_query};
+use crate::capability::ReadOnlySql;
 use crate::engine::{
-    is_explain_query, Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine,
-    DatabaseType, ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary,
-    IntrospectOperation, IntrospectResult, QueryResult, SslMode, TableFields, TableInfo, TlsConfig,
-    ViewInfo,
+    Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, QueryResult, SslMode, TableFields, TableInfo, TlsConfig, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -196,7 +195,7 @@ impl DatabaseEngine for MySqlEngine {
 
     async fn execute(
         config: &ConnectionConfig,
-        query: &str,
+        sql: &ReadOnlySql,
         params: &[serde_json::Value],
         caps: &Capabilities,
     ) -> Result<QueryResult> {
@@ -208,8 +207,13 @@ impl DatabaseEngine for MySqlEngine {
             )));
         }
 
-        // Validate query against capabilities
-        validate_query(query, caps, DatabaseType::MySQL)?;
+        if sql.engine() != DatabaseType::MySQL {
+            return Err(PlenumError::invalid_input(format!(
+                "SQL was checked for {}, not mysql",
+                sql.engine()
+            )));
+        }
+        let query = sql.as_str();
 
         // Build connection options
         let opts = build_mysql_opts(config)?;
@@ -256,13 +260,12 @@ impl DatabaseEngine for MySqlEngine {
 
         // Structured explain path: rewrite to EXPLAIN FORMAT=JSON, normalize the plan tree.
         if caps.explain_format == Some(ExplainFormat::Structured) {
-            if !is_explain_query(query) {
-                return Err(PlenumError::invalid_input(
+            let inner = sql.explained_statement().ok_or_else(|| {
+                PlenumError::invalid_input(
                     "--explain-format structured requires an EXPLAIN statement; \
                      non-EXPLAIN queries must omit this flag",
-                ));
-            }
-            let inner = strip_explain_prefix(query);
+                )
+            })?;
             let start = Instant::now();
             let plan = execute_structured_explain_mysql(&mut conn, &inner).await?;
             let elapsed = start.elapsed();
@@ -1355,7 +1358,7 @@ mod tests {
         );
 
         let caps = Capabilities::default();
-        let result = MySqlEngine::execute(&config, "SHOW DATABASES", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SHOW DATABASES", &[], &caps).await;
         assert!(result.is_ok(), "SHOW DATABASES failed: {:?}", result.err());
 
         let query_result = result.unwrap();
@@ -1597,7 +1600,7 @@ mod tests {
         // 50ms timeout against a heavy cartesian join over information_schema. The
         // authoritative client-side timeout must cancel it and surface QUERY_TIMEOUT.
         let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
-        let result = MySqlEngine::execute(
+        let result = crate::engine::execute_sql(
             &config,
             "SELECT COUNT(*) FROM information_schema.columns a, \
              information_schema.columns b, information_schema.columns c",
@@ -1636,7 +1639,7 @@ mod tests {
         );
 
         let caps = Capabilities { timeout_ms: Some(500), ..Capabilities::default() };
-        let result = MySqlEngine::execute(&config, "SELECT SLEEP(3)", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT SLEEP(3)", &[], &caps).await;
 
         assert!(result.is_err(), "SLEEP past the timeout must be an error, not a success");
         assert_eq!(
@@ -1662,7 +1665,7 @@ mod tests {
 
         let caps = Capabilities::default();
         for stmt in ["BEGIN", "START TRANSACTION", "COMMIT", "ROLLBACK"] {
-            let result = MySqlEngine::execute(&config, stmt, &[], &caps).await;
+            let result = crate::engine::execute_sql(&config, stmt, &[], &caps).await;
             assert!(result.is_ok(), "{stmt} should execute via text protocol: {:?}", result.err());
         }
     }
@@ -1693,16 +1696,20 @@ mod tests {
         let caps = Capabilities::default();
 
         // Plain EXPLAIN must return the plan rows (non-empty result set).
-        let result =
-            MySqlEngine::execute(&config, "EXPLAIN SELECT id FROM ref258_explain", &[], &caps)
-                .await
-                .expect("EXPLAIN should succeed");
+        let result = crate::engine::execute_sql(
+            &config,
+            "EXPLAIN SELECT id FROM ref258_explain",
+            &[],
+            &caps,
+        )
+        .await
+        .expect("EXPLAIN should succeed");
         assert!(!result.columns.is_empty(), "EXPLAIN must return columns");
         assert!(!result.rows.is_empty(), "EXPLAIN must return plan rows");
         assert!(result.rows_affected.is_none(), "EXPLAIN is a row-returning statement");
 
         // EXPLAIN FORMAT=JSON must also return its single plan row.
-        let json_result = MySqlEngine::execute(
+        let json_result = crate::engine::execute_sql(
             &config,
             "EXPLAIN FORMAT=JSON SELECT id FROM ref258_explain",
             &[],

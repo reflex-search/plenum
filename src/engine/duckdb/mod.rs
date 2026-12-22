@@ -25,11 +25,11 @@ use duckdb::types::{TimeUnit, Value};
 use duckdb::{params_from_iter, AccessMode, Config, Connection};
 use std::time::{Duration, Instant};
 
-use crate::capability::{strip_explain_prefix, validate_query};
+use crate::capability::ReadOnlySql;
 use crate::engine::{
-    is_explain_query, Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine,
-    DatabaseType, ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary,
-    IntrospectOperation, IntrospectResult, QueryResult, TableFields, TableInfo, ViewInfo,
+    Capabilities, ColumnInfo, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, QueryResult, TableFields, TableInfo, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -105,12 +105,17 @@ impl DatabaseEngine for DuckDbEngine {
 
     async fn execute(
         config: &ConnectionConfig,
-        query: &str,
+        sql: &ReadOnlySql,
         params: &[serde_json::Value],
         caps: &Capabilities,
     ) -> Result<QueryResult> {
-        // Validate query against capabilities before opening any connection
-        validate_query(query, caps, DatabaseType::DuckDB)?;
+        if sql.engine() != DatabaseType::DuckDB {
+            return Err(PlenumError::invalid_input(format!(
+                "SQL was checked for {}, not duckdb",
+                sql.engine()
+            )));
+        }
+        let query = sql.as_str();
 
         let file_path = extract_file_path(config)?;
         let conn = open_connection(&file_path)?;
@@ -136,13 +141,12 @@ impl DatabaseEngine for DuckDbEngine {
 
         // Structured explain path: rewrite to EXPLAIN (FORMAT JSON), normalize.
         if caps.explain_format == Some(ExplainFormat::Structured) {
-            if !is_explain_query(query) {
-                return Err(PlenumError::invalid_input(
+            let inner = sql.explained_statement().ok_or_else(|| {
+                PlenumError::invalid_input(
                     "--explain-format structured requires an EXPLAIN statement; \
                      non-EXPLAIN queries must omit this flag",
-                ));
-            }
-            let inner = strip_explain_prefix(query);
+                )
+            })?;
             let start = Instant::now();
             let plan = execute_structured_explain_duckdb(&conn, &inner)?;
             let elapsed = start.elapsed();
@@ -1039,7 +1043,7 @@ mod tests {
 
         let config = ConnectionConfig::duckdb(temp_file.clone());
         let caps = Capabilities::default();
-        let result = DuckDbEngine::execute(&config, "SELECT * FROM users", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT * FROM users", &[], &caps).await;
         assert!(result.is_ok(), "select failed: {:?}", result.err());
 
         let query_result = result.unwrap();
@@ -1055,7 +1059,8 @@ mod tests {
         let config = ConnectionConfig::duckdb(":memory:".into());
         let caps = Capabilities::default();
         let result =
-            DuckDbEngine::execute(&config, "INSERT INTO users VALUES (1, 'Bob')", &[], &caps).await;
+            crate::engine::execute_sql(&config, "INSERT INTO users VALUES (1, 'Bob')", &[], &caps)
+                .await;
 
         assert!(result.is_err());
         let err = result.unwrap_err();
@@ -1076,7 +1081,7 @@ mod tests {
             "ATTACH ':memory:' AS other",
             "COPY t TO 'out.csv'",
         ] {
-            let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+            let result = crate::engine::execute_sql(&config, sql, &[], &caps).await;
             assert!(result.is_err(), "expected rejection for: {sql}");
             assert_eq!(result.unwrap_err().error_code(), "CAPABILITY_VIOLATION", "sql: {sql}");
         }
@@ -1096,7 +1101,7 @@ mod tests {
         let config = ConnectionConfig::duckdb(temp_file.clone());
         let caps = Capabilities { max_rows: Some(5), ..Capabilities::default() };
         let result =
-            DuckDbEngine::execute(&config, "SELECT * FROM nums ORDER BY n", &[], &caps).await;
+            crate::engine::execute_sql(&config, "SELECT * FROM nums ORDER BY n", &[], &caps).await;
 
         assert!(result.is_ok(), "query failed: {:?}", result.err());
         let query_result = result.unwrap();
@@ -1118,7 +1123,7 @@ mod tests {
         let config = ConnectionConfig::duckdb(temp_file.clone());
         let caps = Capabilities { max_rows: Some(3), offset: Some(4), ..Capabilities::default() };
         let result =
-            DuckDbEngine::execute(&config, "SELECT n FROM nums ORDER BY n", &[], &caps).await;
+            crate::engine::execute_sql(&config, "SELECT n FROM nums ORDER BY n", &[], &caps).await;
         let qr = result.expect("query failed");
         assert_eq!(qr.rows.len(), 3);
         assert_eq!(qr.rows[0][0], serde_json::json!(4));
@@ -1172,7 +1177,8 @@ mod tests {
 
         let config = ConnectionConfig::duckdb(temp_file.clone());
         let caps = Capabilities::default();
-        let result = DuckDbEngine::execute(&config, "SELECT * FROM test_types", &[], &caps).await;
+        let result =
+            crate::engine::execute_sql(&config, "SELECT * FROM test_types", &[], &caps).await;
 
         assert!(result.is_ok(), "query failed: {:?}", result.err());
         let qr = result.unwrap();
@@ -1230,7 +1236,7 @@ mod tests {
 
         let config = ConnectionConfig::duckdb(temp_file.clone());
         let caps = Capabilities::default();
-        let qr = DuckDbEngine::execute(&config, "SELECT v FROM big", &[], &caps)
+        let qr = crate::engine::execute_sql(&config, "SELECT v FROM big", &[], &caps)
             .await
             .expect("query failed");
         assert_eq!(qr.rows[0][0], serde_json::json!("340282366920938463463374607431768211455"));
@@ -1417,7 +1423,7 @@ mod tests {
         let sql = "SELECT max(a.range * b.range + a.range) \
                    FROM range(200000) a, range(200000) b";
 
-        let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, sql, &[], &caps).await;
 
         assert!(result.is_err(), "Expected a timeout error but got Ok");
         let err = result.unwrap_err();
@@ -1445,7 +1451,8 @@ mod tests {
             ..Capabilities::default()
         };
         let result =
-            DuckDbEngine::execute(&config, "EXPLAIN SELECT * FROM t WHERE n > 5", &[], &caps).await;
+            crate::engine::execute_sql(&config, "EXPLAIN SELECT * FROM t WHERE n > 5", &[], &caps)
+                .await;
         assert!(result.is_ok(), "structured explain failed: {:?}", result.err());
         let qr = result.unwrap();
         let plan = qr.plan.expect("plan missing");
@@ -1453,7 +1460,7 @@ mod tests {
         assert!(!plan.children.is_empty(), "plan should have children");
 
         // Structured explain on a non-EXPLAIN query is rejected
-        let result = DuckDbEngine::execute(&config, "SELECT 1", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
         assert!(result.is_err());
 
         let _ = std::fs::remove_file(&temp_file);
@@ -1463,7 +1470,7 @@ mod tests {
     async fn test_execute_native_explain_passthrough() {
         let config = ConnectionConfig::duckdb(":memory:".into());
         let caps = Capabilities::default();
-        let result = DuckDbEngine::execute(&config, "EXPLAIN SELECT 1", &[], &caps).await;
+        let result = crate::engine::execute_sql(&config, "EXPLAIN SELECT 1", &[], &caps).await;
         assert!(result.is_ok(), "native explain failed: {:?}", result.err());
         let qr = result.unwrap();
         assert!(qr.plan.is_none());
@@ -1490,7 +1497,7 @@ mod tests {
 
         // Integer param
         let params = vec![serde_json::json!(1)];
-        let qr = DuckDbEngine::execute(
+        let qr = crate::engine::execute_sql(
             &config,
             "SELECT name FROM t WHERE id = ?",
             &params,
@@ -1503,7 +1510,7 @@ mod tests {
 
         // Text param
         let params = vec![serde_json::json!("bob")];
-        let qr = DuckDbEngine::execute(
+        let qr = crate::engine::execute_sql(
             &config,
             "SELECT id FROM t WHERE name = ?",
             &params,
@@ -1516,7 +1523,7 @@ mod tests {
 
         // Multiple float params
         let params = vec![serde_json::json!(7.5), serde_json::json!(9.0)];
-        let qr = DuckDbEngine::execute(
+        let qr = crate::engine::execute_sql(
             &config,
             "SELECT name FROM t WHERE score >= ? AND score <= ? ORDER BY score",
             &params,
@@ -1536,7 +1543,8 @@ mod tests {
         let params = vec![serde_json::json!(42), serde_json::json!("evil")];
         let caps = Capabilities::default();
         let result =
-            DuckDbEngine::execute(&config, "INSERT INTO t VALUES (?, ?)", &params, &caps).await;
+            crate::engine::execute_sql(&config, "INSERT INTO t VALUES (?, ?)", &params, &caps)
+                .await;
         assert!(result.is_err(), "write must be rejected even with params");
         assert!(result.unwrap_err().message().contains("Plenum is read-only"));
     }
@@ -1553,7 +1561,7 @@ mod tests {
         let caps = Capabilities::default();
 
         for sql in ["SHOW TABLES", "DESCRIBE t", "SUMMARIZE t", "PRAGMA table_info('t')"] {
-            let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+            let result = crate::engine::execute_sql(&config, sql, &[], &caps).await;
             assert!(result.is_ok(), "expected {sql} to be allowed: {:?}", result.err());
         }
 
