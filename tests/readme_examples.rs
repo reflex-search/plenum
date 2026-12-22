@@ -1,6 +1,12 @@
 //! Every `introspect` and `query` command in the README is one Plenum accepts.
 
-#![allow(clippy::disallowed_methods, clippy::expect_used, clippy::panic, reason = "test code")]
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code"
+)]
 #![cfg(unix)]
 
 use std::path::Path;
