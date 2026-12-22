@@ -1,15 +1,4 @@
-//! Error Handling Infrastructure
-//!
-//! This module defines all error types used throughout Plenum.
-//! All errors are structured and map to specific error codes for JSON output.
-//!
-//! # Error Categories
-//! - `CapabilityViolation`: Operations blocked by capability constraints
-//! - `ConnectionFailed`: Database connection errors
-//! - `QueryFailed`: Query execution errors
-//! - `InvalidInput`: Malformed input or missing required parameters
-//! - `EngineError`: Engine-specific database errors
-//! - `ConfigError`: Configuration file or connection registry errors
+//! Every failure Plenum reports, and its stable error code.
 
 use thiserror::Error;
 
@@ -68,7 +57,6 @@ impl PlenumError {
     /// It does not contain credentials, file paths, or other sensitive information.
     #[must_use]
     pub fn message(&self) -> String {
-        // Use Display implementation from thiserror
         self.to_string()
     }
 

@@ -17,24 +17,17 @@ use plenum::{Capabilities, ConnectionConfig, ErrorEnvelope, Metadata, SuccessEnv
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
 
-// ============================================================================
-// Success Envelope Structure Tests
-// ============================================================================
-
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_success_envelope_structure() {
-    // Create a simple success envelope and validate its JSON structure
     let data = serde_json::json!({"test": "value"});
     let envelope: SuccessEnvelope<serde_json::Value> =
         SuccessEnvelope::new("sqlite", "test", data, Metadata::new(42));
 
-    // Serialize to JSON
     let json_str = serde_json::to_string(&envelope).expect("Should serialize");
     let json_value: serde_json::Value =
         serde_json::from_str(&json_str).expect("Should deserialize");
 
-    // Verify required fields
     assert!(json_value.is_object(), "Should be JSON object");
     assert_eq!(json_value["ok"], true, "ok should be true");
     assert_eq!(json_value["engine"], "sqlite", "engine should be sqlite");
@@ -42,11 +35,9 @@ fn test_success_envelope_structure() {
     assert!(json_value["data"].is_object(), "data should be object");
     assert!(json_value["meta"].is_object(), "meta should be object");
 
-    // Verify metadata structure
     assert_eq!(json_value["meta"]["execution_ms"], 42, "execution_ms should be 42");
     assert_eq!(json_value["meta"]["contract_version"], "1", "contract_version should be 1");
 
-    // Verify no extra fields (should match schema exactly)
     let top_level_keys: Vec<&str> =
         json_value.as_object().unwrap().keys().map(std::string::String::as_str).collect();
     assert_eq!(top_level_keys.len(), 5, "Should have exactly 5 top-level fields");
@@ -60,30 +51,25 @@ fn test_success_envelope_structure() {
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_error_envelope_structure() {
-    // Create a simple error envelope and validate its JSON structure
     let envelope = ErrorEnvelope::new(
         "sqlite",
         "test",
         plenum::ErrorInfo::new("TEST_ERROR", "Test error message"),
     );
 
-    // Serialize to JSON
     let json_str = serde_json::to_string(&envelope).expect("Should serialize");
     let json_value: serde_json::Value =
         serde_json::from_str(&json_str).expect("Should deserialize");
 
-    // Verify required fields
     assert!(json_value.is_object(), "Should be JSON object");
     assert_eq!(json_value["ok"], false, "ok should be false");
     assert_eq!(json_value["engine"], "sqlite", "engine should be sqlite");
     assert_eq!(json_value["command"], "test", "command should be test");
     assert!(json_value["error"].is_object(), "error should be object");
 
-    // Verify error structure
     assert_eq!(json_value["error"]["code"], "TEST_ERROR");
     assert_eq!(json_value["error"]["message"], "Test error message");
 
-    // Verify no extra fields
     let top_level_keys: Vec<&str> =
         json_value.as_object().unwrap().keys().map(std::string::String::as_str).collect();
     assert_eq!(top_level_keys.len(), 5, "Should have exactly 5 top-level fields");
@@ -93,7 +79,6 @@ fn test_error_envelope_structure() {
     assert!(top_level_keys.contains(&"error"));
     assert!(top_level_keys.contains(&"meta"));
 
-    // Verify meta.contract_version
     assert_eq!(json_value["meta"]["contract_version"], "1", "contract_version should be 1");
 
     let error_keys: Vec<&str> =
@@ -103,14 +88,9 @@ fn test_error_envelope_structure() {
     assert!(error_keys.contains(&"message"));
 }
 
-// ============================================================================
-// JSON Serialization Tests (No Logs/Text Pollution)
-// ============================================================================
-
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_query_result_serializes_to_pure_json() {
-    // Verify that QueryResult serializes to pure JSON with no extra content
     use plenum::engine::QueryResult;
 
     let row = vec![serde_json::json!(1), serde_json::json!("Alice")];
@@ -127,11 +107,9 @@ fn test_query_result_serializes_to_pure_json() {
 
     let json_str = serde_json::to_string(&result).expect("Should serialize");
 
-    // Verify it's pure JSON (no logs, no text, just JSON)
     let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("Should be valid JSON");
     assert!(parsed.is_object());
 
-    // Verify no extra whitespace or content
     assert!(!json_str.contains('\n'), "Should not contain newlines");
     assert!(
         !json_str.starts_with("INFO:") && !json_str.starts_with("ERROR:"),
@@ -142,25 +120,18 @@ fn test_query_result_serializes_to_pure_json() {
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_schema_info_serializes_to_pure_json() {
-    // Verify that SchemaInfo serializes to pure JSON with no extra content
     use plenum::engine::SchemaInfo;
 
     let schema = SchemaInfo { tables: vec![] };
 
     let json_str = serde_json::to_string(&schema).expect("Should serialize");
 
-    // Verify it's pure JSON
     let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("Should be valid JSON");
     assert!(parsed.is_object());
     assert!(parsed["tables"].is_array());
 
-    // Verify no extra content
     assert!(!json_str.contains('\n'), "Should not contain newlines");
 }
-
-// ============================================================================
-// Metadata Consistency Tests
-// ============================================================================
 
 #[test]
 #[cfg(feature = "sqlite")]
@@ -187,15 +158,10 @@ fn test_metadata_includes_rows_returned_for_queries() {
     assert_eq!(json_value["rows_returned"], 10);
 }
 
-// ============================================================================
-// Error Code Consistency Tests
-// ============================================================================
-
 #[test]
 fn test_all_error_codes_are_consistent() {
     use plenum::PlenumError;
 
-    // Verify all error codes match the schema's enum
     let valid_codes = [
         "CAPABILITY_VIOLATION",
         "CONNECTION_FAILED",
@@ -205,7 +171,6 @@ fn test_all_error_codes_are_consistent() {
         "CONFIG_ERROR",
     ];
 
-    // Test each error type
     assert!(valid_codes.contains(&PlenumError::capability_violation("test").error_code()));
     assert!(valid_codes.contains(&PlenumError::connection_failed("test").error_code()));
     assert!(valid_codes.contains(&PlenumError::query_failed("test").error_code()));
@@ -214,14 +179,9 @@ fn test_all_error_codes_are_consistent() {
     assert!(valid_codes.contains(&PlenumError::config_error("test").error_code()));
 }
 
-// ============================================================================
-// Snapshot Tests (using insta)
-// ============================================================================
-
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_success_envelope_snapshot() {
-    // Snapshot test for success envelope JSON structure
     let data = serde_json::json!({
         "result": "success",
         "value": 42
@@ -237,7 +197,6 @@ fn test_success_envelope_snapshot() {
 #[test]
 #[cfg(feature = "sqlite")]
 fn test_error_envelope_snapshot() {
-    // Snapshot test for error envelope JSON structure
     let envelope = ErrorEnvelope::new(
         "postgres",
         "query",
@@ -247,15 +206,6 @@ fn test_error_envelope_snapshot() {
     let json_str = serde_json::to_string_pretty(&envelope).expect("Should serialize");
     insta::assert_snapshot!(json_str);
 }
-
-// ----------------------------------------------------------------------------
-// Per-variant error envelope snapshots
-//
-// Locks down the JSON contract emitted for each `PlenumError` variant. If a
-// variant's `error_code()` or `Display` representation changes, the snapshot
-// breaks and forces an explicit `cargo insta review` decision rather than
-// silently shifting the agent-facing wire format.
-// ----------------------------------------------------------------------------
 
 #[test]
 fn test_error_envelope_snapshot_capability_violation() {
@@ -305,16 +255,6 @@ fn test_error_envelope_snapshot_config_error() {
     insta::assert_snapshot!(json_str);
 }
 
-// Note: Removed query_result_snapshot test due to non-deterministic HashMap ordering
-// QueryResult structure is validated by:
-// - test_json_serialization_of_query_result
-// - test_cross_engine_select_query_structure (in integration_tests.rs)
-// - test_real_query_output_is_valid_json
-
-// ============================================================================
-// Real-World Output Tests
-// ============================================================================
-
 /// Helper to create a test `SQLite` database
 fn create_test_db() -> PathBuf {
     use rusqlite::{Connection, OpenFlags};
@@ -325,7 +265,6 @@ fn create_test_db() -> PathBuf {
     let _ = std::fs::remove_file(&temp_file);
 
     {
-        // Use explicit read-write flags to avoid macOS symlink readonly issues
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
         let conn =
             Connection::open_with_flags(&temp_file, flags).expect("Failed to create temp database");
@@ -357,15 +296,12 @@ async fn test_real_query_output_is_valid_json() {
             .await;
     assert!(result.is_ok());
 
-    // Wrap in success envelope (like the CLI does)
     let envelope =
         SuccessEnvelope::new("sqlite", "query", result.unwrap(), Metadata::with_rows(42, 2));
 
-    // Verify it serializes to valid JSON
     let json_str = serde_json::to_string(&envelope).expect("Should serialize");
     let _parsed: serde_json::Value = serde_json::from_str(&json_str).expect("Should be valid JSON");
 
-    // Verify no logs or extra content
     assert!(!json_str.contains("INFO:") && !json_str.contains("ERROR:"), "Should not contain logs");
     assert!(!json_str.contains("DEBUG:"), "Should not contain debug output");
 
@@ -384,14 +320,11 @@ async fn test_real_introspect_output_is_valid_json() {
         plenum::engine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
     assert!(result.is_ok());
 
-    // Wrap in success envelope
     let envelope = SuccessEnvelope::new("sqlite", "introspect", result.unwrap(), Metadata::new(50));
 
-    // Verify it serializes to valid JSON
     let json_str = serde_json::to_string(&envelope).expect("Should serialize");
     let _parsed: serde_json::Value = serde_json::from_str(&json_str).expect("Should be valid JSON");
 
-    // Verify structure matches schema
     let json_value: serde_json::Value = serde_json::from_str(&json_str).unwrap();
     assert_eq!(json_value["ok"], true);
     assert_eq!(json_value["engine"], "sqlite");
@@ -401,14 +334,9 @@ async fn test_real_introspect_output_is_valid_json() {
     let _ = std::fs::remove_file(&temp_file);
 }
 
-// ============================================================================
-// Truncation Signalling + Pagination Tests (REF-262)
-// ============================================================================
-
 #[tokio::test]
 #[cfg(feature = "sqlite")]
 async fn test_truncated_result_signals_rows_truncated_true() {
-    // DB has 2 products; max_rows=1 means result is truncated
     let temp_file = create_test_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities {
@@ -468,7 +396,6 @@ async fn test_uncapped_result_signals_rows_truncated_false() {
 #[tokio::test]
 #[cfg(feature = "sqlite")]
 async fn test_pagination_with_offset_returns_disjoint_pages() {
-    // DB has 2 products; page size 1 → page 1 has row 1, page 2 has row 2
     let temp_file = create_test_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
@@ -538,17 +465,12 @@ fn test_non_query_metadata_omits_truncation_fields() {
     assert!(v.get("rows_returned").is_none() || v["rows_returned"].is_null());
 }
 
-// ============================================================================
-// Byte-Budget Guard Tests (REF-269)
-// ============================================================================
-
 #[tokio::test]
 #[cfg(feature = "sqlite")]
 async fn test_max_bytes_truncates_at_row_boundary() {
     use plenum::{apply_byte_budget, engine::QueryResult};
 
-    // Build a result with 3 rows of known size
-    let row = vec![serde_json::json!("aaaaaaaaaa")]; // ~14 bytes per row when serialized
+    let row = vec![serde_json::json!("aaaaaaaaaa")];
     let mut result = QueryResult {
         columns: vec!["v".to_string()],
         rows: vec![row.clone(), row.clone(), row],
@@ -559,7 +481,6 @@ async fn test_max_bytes_truncates_at_row_boundary() {
         plan: None,
     };
 
-    // Budget tight enough for 2 rows but not 3
     apply_byte_budget(&mut result, 30);
 
     assert_eq!(result.rows.len(), 2, "Should return 2 rows, not 3");
@@ -633,9 +554,7 @@ async fn test_max_bytes_via_sqlite_engine() {
             .await
             .expect("Query should succeed");
 
-    // Measure first row's serialized size to set a tight budget
     let first_row_size = serde_json::to_string(&result.rows[0]).unwrap().len();
-    // Budget: exactly enough for 1 row (first row fits, second does not)
     plenum::apply_byte_budget(&mut result, first_row_size);
 
     assert_eq!(result.rows.len(), 1, "Should return only 1 row");
