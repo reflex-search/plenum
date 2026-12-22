@@ -71,6 +71,8 @@ fn postgres16_hidden_file_writes_are_refused_without_effect() {
     let cases: Vec<_> = [
         r"SELECT E'\'', lo_export(4242,'<path>')",
         "SELECT E'a'\n'\\'', lo_export(4242,'<path>')",
+        r"SELECT E'\'/*', lo_export(4242,'<path>') --*/",
+        "SELECT U&\"lo\\005fexport\"(4242,'<path>')",
         "SELECT $$'$$, lo_export(4242,'<path>')",
         "SELECT $a$'$a$, lo_export(4242,'<path>') --'",
         "SELECT \"lo_export\"(4242,'<path>')",
@@ -268,6 +270,8 @@ fn hidden_file_writes_are_refused_without_effect(dsn_var: &str) {
         "SELECT 1e5INTO OUTFILE '<path>'",
         "SELECT 1 # /*\n INTO OUTFILE '<path>' # */",
         r"SELECT '\'', 1 INTO OUTFILE '<path>' -- '",
+        r"SELECT '\'/*', 1 INTO OUTFILE '<path>' -- */",
+        "SELECT 1 INTO # note\n OUTFILE '<path>'",
         "SELECT 1 INTO/**/DUMPFILE '<path>'",
         "SELECT 1 /*!80000 INTO OUTFILE '<path>' */",
         "DESCRIBE ANALYZE SELECT 1 INTO OUTFILE '<path>'",
@@ -291,12 +295,15 @@ fn hidden_second_statement_cannot_leave_read_only_mode(dsn_var: &str) {
     let dsn = require_dsn(dsn_var);
     let cases: Vec<_> = ["SELECT 1--1; <write>", "SELECT 1 # /*\n; <write> # */"]
         .iter()
+        .flat_map(|template| {
+            ["SET SESSION TRANSACTION READ WRITE", "START TRANSACTION READ WRITE"]
+                .map(|opening| (template, opening))
+        })
         .enumerate()
-        .map(|(index, template)| {
+        .map(|(index, (template, opening))| {
             let note = unique(&format!("multi{index}"));
             let write = format!(
-                "SET SESSION TRANSACTION READ WRITE; \
-                 INSERT INTO side_effect_canary (note) VALUES ('{note}')"
+                "{opening}; INSERT INTO side_effect_canary (note) VALUES ('{note}'); COMMIT"
             );
             (
                 template.replace("<write>", &write),

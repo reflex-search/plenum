@@ -131,6 +131,7 @@ fn escape_string_quote_does_not_hide_a_call() {
         &[
             r"SELECT E'\'', lo_export(4242,'/tmp/x')",
             r"SELECT e'\'', lo_export(4242,'/tmp/x')",
+            r"SELECT E'\'/*', lo_export(4242,'/tmp/x') --*/",
             r"SELECT E'\\\'', lo_export(4242,'/tmp/x')",
         ],
     );
@@ -217,6 +218,7 @@ fn unicode_escaped_identifier_is_rejected() {
         Postgres,
         &[
             "SELECT U&\"\\006co_export\"(4242,'/tmp/x')",
+            "SELECT U&\"lo\\005fexport\"(4242,'/tmp/x')",
             "SELECT u&\"!006co_export\" UESCAPE '!' (4242,'/tmp/x')",
         ],
     );
@@ -289,6 +291,15 @@ fn functions_that_change_server_state_are_rejected() {
             "SELECT pg_logical_emit_message(false, 'a', 'b')",
             "SELECT pg_create_physical_replication_slot('x')",
             "SELECT pg_drop_replication_slot('x')",
+            "SELECT pg_create_logical_replication_slot('x', 'y')",
+            "SELECT pg_copy_logical_replication_slot('x', 'y')",
+            "SELECT pg_replication_slot_advance('x', '0/0')",
+            "SELECT pg_stat_reset_shared('wal')",
+            "SELECT pg_stat_reset_single_table_counters(1)",
+            "SELECT \"pg_reload_conf\"()",
+            "SELECT Pg_Catalog.PG_SWITCH_WAL ()",
+            "SELECT pg_catalog.\"pg_terminate_backend\"(1)",
+            "SELECT U&\"pg\\005freload_conf\"()",
             "SELECT * FROM pg_logical_slot_get_changes('x', NULL, NULL)",
             "SELECT pg_replication_origin_create('x')",
             "SELECT pg_stat_reset()",

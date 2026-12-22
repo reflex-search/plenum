@@ -128,6 +128,8 @@ fn select_into_a_file_or_variable_is_rejected() {
             "select * from users into outfile '/tmp/x'",
             "WITH cte AS (SELECT * FROM users) SELECT * FROM cte INTO OUTFILE '/tmp/x'",
             "SELECT 1 INTO/**/OUTFILE '/tmp/x'",
+            "SELECT 1 INTO # note\n OUTFILE '/tmp/x'",
+            "SELECT 1 INTO # note\n DUMPFILE '/tmp/x'",
         ],
     );
 }
@@ -152,6 +154,22 @@ fn double_dash_without_whitespace_is_not_a_comment() {
     assert_rejected(MySQL, &["SELECT 1--1 INTO OUTFILE '/var/lib/mysql-files/x'"]);
     assert_multi_statement(MySQL, &["SELECT 1--1; SET SESSION TRANSACTION READ WRITE"]);
     assert_accepted(MySQL, &["SELECT 1 -- INTO OUTFILE 'x'", "SELECT 1 --", "SELECT 1 --\tINTO x"]);
+}
+
+#[test]
+fn hidden_writable_transaction_is_rejected() {
+    const WRITE: &str = "; START TRANSACTION READ WRITE; INSERT INTO t VALUES (1); COMMIT";
+    let hidden = |start: &str, end: &str| format!("{start}{WRITE}{end}");
+    let statements = [
+        hidden("SELECT 1--1", ""),
+        hidden("SELECT 1 # /*\n", " # */"),
+        hidden("SELECT '/*'", "; SELECT '*/'"),
+        hidden("SELECT `'`", " -- '"),
+        hidden(r"SELECT '\'/*'", " -- */"),
+    ];
+    for sql in &statements {
+        assert_multi_statement(MySQL, &[sql]);
+    }
 }
 
 #[test]
@@ -189,6 +207,7 @@ fn quote_whose_meaning_depends_on_the_server_sql_mode_is_rejected() {
         MySQL,
         &[
             r"SELECT '\'', 1 INTO OUTFILE '/var/lib/mysql-files/x' -- '",
+            r"SELECT '\'/*', 1 INTO OUTFILE '/var/lib/mysql-files/x' -- */",
             r"SELECT '\' INTO OUTFILE '/var/lib/mysql-files/x' -- '",
             r#"SELECT "\" INTO OUTFILE '/var/lib/mysql-files/x' -- ""#,
             r#"SELECT "\"", 1 INTO OUTFILE '/var/lib/mysql-files/x' -- ""#,
