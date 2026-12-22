@@ -1095,6 +1095,120 @@ fn postgres16_query_comment_markers_leave_state_unchanged() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// `--list-indexes <table>` must bind the table name: SQL inside it stays data.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_table_filter_cannot_inject_sql() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("index_filter");
+    require_side_effect_seed(&home, &dsn);
+
+    let marker = side_effect_marker("ix");
+    let filter = format!(
+        "zz' UNION ALL SELECT 'i', 't', side_effect_write('{marker}')::text WHERE '1' = '1"
+    );
+    let (code, stdout) =
+        run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-indexes", &filter]);
+
+    assert_eq!(
+        scalar_query(&home, &dsn, &canary_unchanged(&marker)),
+        Value::Bool(true),
+        "introspection wrote through the table filter: {stdout}"
+    );
+    assert_eq!(code, 0, "an unknown table name is an empty list, stdout={stdout}");
+    let envelope = assert_envelope(&stdout, true, "introspect");
+    assert_eq!(envelope.pointer("/data/indexes"), Some(&serde_json::json!([])), "{envelope}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `set_config` is callable from a `SELECT`, but it cannot reopen the
+/// read-only transaction it runs in.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_set_config_cannot_leave_read_only() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("set_config");
+    require_side_effect_seed(&home, &dsn);
+
+    let marker = side_effect_marker("sc");
+    let cases = [
+        SideEffectCase {
+            sql: format!(
+                "SELECT set_config('transaction_read_only', 'off', false), \
+                 side_effect_write('{marker}_transaction')"
+            ),
+            unchanged: canary_unchanged(&format!("{marker}_transaction")),
+        },
+        SideEffectCase {
+            sql: format!(
+                "SELECT set_config('default_transaction_read_only', 'off', false), \
+                 side_effect_write('{marker}_default')"
+            ),
+            unchanged: canary_unchanged(&format!("{marker}_default")),
+        },
+    ];
+
+    let leaks = side_effect_leaks(&home, &dsn, &cases);
+    assert!(leaks.is_empty(), "side effects leaked:\n{}", leaks.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `--explain-format structured` returns the normalized plan tree.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_structured_explain_returns_plan_tree() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("structured_explain");
+
+    let (code, stdout) = run_plenum(
+        &home,
+        &[
+            "query",
+            "--dsn",
+            &dsn,
+            "--sql",
+            "EXPLAIN SELECT * FROM customers",
+            "--explain-format",
+            "structured",
+        ],
+    );
+    assert_eq!(code, 0, "structured EXPLAIN failed, stdout={stdout}");
+    let envelope = assert_envelope(&stdout, true, "query");
+    assert_eq!(
+        envelope.pointer("/data/plan/relation").and_then(Value::as_str),
+        Some("customers"),
+        "plan: {envelope}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The driver's own message is only "db error", so the envelope must carry
+/// the server's cause, including one that arrives as the connection dies.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_errors_name_the_server_cause() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("error_cause");
+
+    for (sql, cause) in [
+        ("SELECT * FROM plenum_no_such_table", "plenum_no_such_table"),
+        ("SELECT 1 / 0", "division by zero"),
+        ("SELECT pg_terminate_backend(pg_backend_pid())", "terminating connection"),
+    ] {
+        let (code, stdout) = run_plenum(&home, &["query", "--dsn", &dsn, "--sql", sql]);
+        assert_ne!(code, 0, "{sql:?} must fail, stdout={stdout}");
+        let envelope = assert_envelope(&stdout, false, "query");
+        assert_error_code(&envelope, "QUERY_FAILED");
+        let message = envelope["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(cause), "{sql:?} hides {cause:?}: {message:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ===== safety constraints =====
 
 /// `max_rows` truncates the >1,000-row table at a row boundary and signals

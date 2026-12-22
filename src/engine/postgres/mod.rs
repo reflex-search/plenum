@@ -56,7 +56,10 @@ impl DatabaseEngine for PostgresEngine {
 
         // Get PostgreSQL version
         let version_row = client.query_one("SELECT version()", &[]).await.map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to query PostgreSQL version: {e}"))
+            PlenumError::connection_failed(format!(
+                "Failed to query PostgreSQL version: {}",
+                describe(&e)
+            ))
         })?;
 
         let version_string: String = version_row.get(0);
@@ -67,7 +70,10 @@ impl DatabaseEngine for PostgresEngine {
 
         // Get current database name
         let db_row = client.query_one("SELECT current_database()", &[]).await.map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to query current database: {e}"))
+            PlenumError::connection_failed(format!(
+                "Failed to query current database: {}",
+                describe(&e)
+            ))
         })?;
 
         let current_db: String = db_row.get(0);
@@ -81,7 +87,10 @@ impl DatabaseEngine for PostgresEngine {
 
         // Get current user
         let user_row = client.query_one("SELECT current_user", &[]).await.map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to query current user: {e}"))
+            PlenumError::connection_failed(format!(
+                "Failed to query current user: {}",
+                describe(&e)
+            ))
         })?;
 
         let user: String = user_row.get(0);
@@ -188,7 +197,7 @@ impl DatabaseEngine for PostgresEngine {
         client.execute("SET default_transaction_read_only = ON", &[]).await.map_err(|e| {
             PlenumError::engine_error(
                 "postgres",
-                format!("Failed to enforce session read-only mode: {e}"),
+                format!("Failed to enforce session read-only mode: {}", describe(&e)),
             )
         })?;
 
@@ -202,7 +211,7 @@ impl DatabaseEngine for PostgresEngine {
                 .map_err(|e| {
                     PlenumError::engine_error(
                         "postgres",
-                        format!("Failed to set statement_timeout: {e}"),
+                        format!("Failed to set statement_timeout: {}", describe(&e)),
                     )
                 })?;
         }
@@ -307,7 +316,10 @@ async fn pg_connect(pg_config: &Config, tls_config: Option<&TlsConfig>) -> Resul
 
     if sslmode == &SslMode::Disable {
         let (client, connection) = pg_config.connect(NoTls).await.map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to connect to PostgreSQL: {e}"))
+            PlenumError::connection_failed(format!(
+                "Failed to connect to PostgreSQL: {}",
+                describe(&e)
+            ))
         })?;
         tokio::spawn(async move {
             let _ = connection.await;
@@ -318,7 +330,10 @@ async fn pg_connect(pg_config: &Config, tls_config: Option<&TlsConfig>) -> Resul
         let connector = build_pg_native_tls(tls_config.unwrap())?;
         let tls = postgres_native_tls::MakeTlsConnector::new(connector);
         let (client, connection) = pg_config.connect(tls).await.map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to connect to PostgreSQL: {e}"))
+            PlenumError::connection_failed(format!(
+                "Failed to connect to PostgreSQL: {}",
+                describe(&e)
+            ))
         })?;
         tokio::spawn(async move {
             let _ = connection.await;
@@ -394,7 +409,10 @@ async fn determine_target_schema(client: &Client, schema_filter: Option<&str>) -
 
     // Get current schema
     let row = client.query_one("SELECT current_schema()", &[]).await.map_err(|e| {
-        PlenumError::engine_error("postgres", format!("Failed to query current schema: {e}"))
+        PlenumError::engine_error(
+            "postgres",
+            format!("Failed to query current schema: {}", describe(&e)),
+        )
     })?;
 
     let current_schema: String = row.get(0);
@@ -410,7 +428,7 @@ async fn list_databases_postgres(client: &Client) -> Result<IntrospectResult> {
         ORDER BY datname";
 
     let rows = client.query(query, &[]).await.map_err(|e| {
-        PlenumError::engine_error("postgres", format!("Failed to list databases: {e}"))
+        PlenumError::engine_error("postgres", format!("Failed to list databases: {}", describe(&e)))
     })?;
 
     let databases: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
@@ -427,7 +445,7 @@ async fn list_schemas_postgres(client: &Client) -> Result<IntrospectResult> {
         ORDER BY schema_name";
 
     let rows = client.query(query, &[]).await.map_err(|e| {
-        PlenumError::engine_error("postgres", format!("Failed to list schemas: {e}"))
+        PlenumError::engine_error("postgres", format!("Failed to list schemas: {}", describe(&e)))
     })?;
 
     let schemas: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
@@ -447,7 +465,7 @@ async fn list_tables_postgres(client: &Client, schema: &str) -> Result<Introspec
     let rows = client.query(query, &[&schema]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to list tables in schema '{schema}': {e}"),
+            format!("Failed to list tables in schema '{schema}': {}", describe(&e)),
         )
     })?;
 
@@ -467,7 +485,7 @@ async fn list_views_postgres(client: &Client, schema: &str) -> Result<Introspect
     let rows = client.query(query, &[&schema]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to list views in schema '{schema}': {e}"),
+            format!("Failed to list views in schema '{schema}': {}", describe(&e)),
         )
     })?;
 
@@ -484,25 +502,16 @@ async fn list_indexes_postgres(
 ) -> Result<IntrospectResult> {
     use crate::engine::IndexSummary;
 
-    let query = if let Some(table) = table_filter {
-        format!(
-            "SELECT indexname, tablename, indexdef
-             FROM pg_indexes
-             WHERE schemaname = $1 AND tablename = '{table}'
-             ORDER BY indexname"
-        )
-    } else {
-        "SELECT indexname, tablename, indexdef
-         FROM pg_indexes
-         WHERE schemaname = $1
-         ORDER BY indexname"
-            .to_string()
-    };
+    let query = "
+        SELECT indexname, tablename, indexdef
+        FROM pg_indexes
+        WHERE schemaname = $1 AND ($2::text IS NULL OR tablename = $2::text)
+        ORDER BY indexname";
 
-    let rows = client.query(&query, &[&schema]).await.map_err(|e| {
+    let rows = client.query(query, &[&schema, &table_filter]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to list indexes in schema '{schema}': {e}"),
+            format!("Failed to list indexes in schema '{schema}': {}", describe(&e)),
         )
     })?;
 
@@ -543,7 +552,10 @@ async fn get_table_details_postgres(
         WHERE table_schema = $1 AND table_name = $2 AND table_type = 'BASE TABLE'";
 
     let row = client.query_one(check_query, &[&schema, &table_name]).await.map_err(|e| {
-        PlenumError::engine_error("postgres", format!("Failed to check table existence: {e}"))
+        PlenumError::engine_error(
+            "postgres",
+            format!("Failed to check table existence: {}", describe(&e)),
+        )
     })?;
 
     let count: i64 = row.get(0);
@@ -610,7 +622,10 @@ async fn get_view_details_postgres(
         WHERE table_schema = $1 AND table_name = $2";
 
     let def_row = client.query_opt(def_query, &[&schema, &view_name]).await.map_err(|e| {
-        PlenumError::engine_error("postgres", format!("Failed to query view definition: {e}"))
+        PlenumError::engine_error(
+            "postgres",
+            format!("Failed to query view definition: {}", describe(&e)),
+        )
     })?;
 
     if def_row.is_none() {
@@ -654,7 +669,7 @@ async fn introspect_columns(
     let rows = client.query(query, &[&schema, &table_name]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to query columns for {schema}.{table_name}: {e}"),
+            format!("Failed to query columns for {schema}.{table_name}: {}", describe(&e)),
         )
     })?;
 
@@ -693,7 +708,7 @@ async fn introspect_table_meta(
     let row = client.query_opt(query, &[&schema, &table_name]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to query table metadata for {schema}.{table_name}: {e}"),
+            format!("Failed to query table metadata for {schema}.{table_name}: {}", describe(&e)),
         )
     })?;
 
@@ -729,7 +744,7 @@ async fn introspect_primary_key(
     let rows = client.query(query, &[&schema, &table_name]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to query primary key for {schema}.{table_name}: {e}"),
+            format!("Failed to query primary key for {schema}.{table_name}: {}", describe(&e)),
         )
     })?;
 
@@ -777,7 +792,7 @@ async fn introspect_foreign_keys(
     let rows = client.query(query, &[&schema, &table_name]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to query foreign keys for {schema}.{table_name}: {e}"),
+            format!("Failed to query foreign keys for {schema}.{table_name}: {}", describe(&e)),
         )
     })?;
 
@@ -833,7 +848,7 @@ async fn introspect_indexes(
     let rows = client.query(query, &[&schema, &table_name]).await.map_err(|e| {
         PlenumError::engine_error(
             "postgres",
-            format!("Failed to query indexes for {schema}.{table_name}: {e}"),
+            format!("Failed to query indexes for {schema}.{table_name}: {}", describe(&e)),
         )
     })?;
 
@@ -872,6 +887,11 @@ fn extract_index_columns(index_def: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// The driver's `Display` is only "db error"; the server's message is in `source()`.
+fn describe(e: &tokio_postgres::Error) -> String {
+    std::error::Error::source(e).map_or_else(|| e.to_string(), |cause| format!("{e}: {cause}"))
+}
+
 /// Returns true when a tokio-postgres error is a server-side statement timeout (SQLSTATE 57014).
 fn is_statement_timeout(e: &tokio_postgres::Error) -> bool {
     e.as_db_error().is_some_and(|db| {
@@ -908,10 +928,9 @@ async fn execute_query(
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     // Execute query
-    let stmt = client
-        .prepare(query)
-        .await
-        .map_err(|e| PlenumError::query_failed(format!("Failed to prepare query: {e}")))?;
+    let stmt = client.prepare(query).await.map_err(|e| {
+        PlenumError::query_failed(format!("Failed to prepare query: {}", describe(&e)))
+    })?;
 
     // Convert JSON params → boxed ToSql objects, then build a slice of refs.
     // The boxes must be Send so the future is Send across the await point.
@@ -930,10 +949,11 @@ async fn execute_query(
         let rows = client.query(&stmt, &param_refs).await.map_err(|e| {
             if is_statement_timeout(&e) {
                 PlenumError::query_timeout(format!(
-                    "Query cancelled by PostgreSQL server-side statement_timeout: {e}"
+                    "Query cancelled by PostgreSQL server-side statement_timeout: {}",
+                    describe(&e)
                 ))
             } else {
-                PlenumError::query_failed(format!("Failed to execute query: {e}"))
+                PlenumError::query_failed(format!("Failed to execute query: {}", describe(&e)))
             }
         })?;
 
@@ -967,10 +987,11 @@ async fn execute_query(
         let rows_affected = client.execute(&stmt, &param_refs).await.map_err(|e| {
             if is_statement_timeout(&e) {
                 PlenumError::query_timeout(format!(
-                    "Query cancelled by PostgreSQL server-side statement_timeout: {e}"
+                    "Query cancelled by PostgreSQL server-side statement_timeout: {}",
+                    describe(&e)
                 ))
             } else {
-                PlenumError::query_failed(format!("Failed to execute query: {e}"))
+                PlenumError::query_failed(format!("Failed to execute query: {}", describe(&e)))
             }
         })?;
 
@@ -994,20 +1015,18 @@ async fn execute_structured_explain_postgres(
     let sql = format!("EXPLAIN (FORMAT JSON) {inner_sql}");
 
     let rows = client.query(sql.as_str(), &[]).await.map_err(|e| {
-        PlenumError::query_failed(format!("Failed to execute EXPLAIN (FORMAT JSON): {e}"))
+        PlenumError::query_failed(format!(
+            "Failed to execute EXPLAIN (FORMAT JSON): {}",
+            describe(&e)
+        ))
     })?;
 
     let row = rows.first().ok_or_else(|| {
         PlenumError::query_failed("EXPLAIN (FORMAT JSON) returned no rows".to_string())
     })?;
 
-    // PostgreSQL returns a single text column ("QUERY PLAN") containing the JSON array
-    let plan_json: String = row.try_get(0).map_err(|e| {
-        PlenumError::query_failed(format!("Failed to read EXPLAIN JSON column: {e}"))
-    })?;
-
-    let plan_value: serde_json::Value = serde_json::from_str(&plan_json).map_err(|e| {
-        PlenumError::query_failed(format!("Failed to parse EXPLAIN JSON from PostgreSQL: {e}"))
+    let plan_value: serde_json::Value = row.try_get(0).map_err(|e| {
+        PlenumError::query_failed(format!("Failed to read EXPLAIN JSON column: {}", describe(&e)))
     })?;
 
     // PostgreSQL wraps the plan in [{Plan: {...}}, ...]; we take the first entry
@@ -1092,43 +1111,43 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
         // Boolean
         Type::BOOL => {
             let v: bool = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get boolean value: {e}"))
+                PlenumError::query_failed(format!("Failed to get boolean value: {}", describe(&e)))
             })?;
             serde_json::Value::Bool(v)
         }
 
         // Integers
         Type::INT2 => {
-            let v: i16 = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get i16 value: {e}")))?;
+            let v: i16 = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get i16 value: {}", describe(&e)))
+            })?;
             serde_json::Value::Number(v.into())
         }
         Type::INT4 => {
-            let v: i32 = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get i32 value: {e}")))?;
+            let v: i32 = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get i32 value: {}", describe(&e)))
+            })?;
             serde_json::Value::Number(v.into())
         }
         Type::INT8 => {
-            let v: i64 = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get i64 value: {e}")))?;
+            let v: i64 = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get i64 value: {}", describe(&e)))
+            })?;
             serde_json::Value::Number(v.into())
         }
 
         // Floats
         Type::FLOAT4 => {
-            let v: f32 = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get f32 value: {e}")))?;
+            let v: f32 = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get f32 value: {}", describe(&e)))
+            })?;
             serde_json::Number::from_f64(f64::from(v))
                 .map_or(serde_json::Value::Null, serde_json::Value::Number) // Handle NaN/Infinity as null
         }
         Type::FLOAT8 => {
-            let v: f64 = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get f64 value: {e}")))?;
+            let v: f64 = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get f64 value: {}", describe(&e)))
+            })?;
             serde_json::Number::from_f64(v)
                 .map_or(serde_json::Value::Null, serde_json::Value::Number) // Handle NaN/Infinity as null
         }
@@ -1136,23 +1155,23 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
         // Text types (VARCHAR, TEXT, CHAR, etc.)
         Type::VARCHAR | Type::TEXT | Type::BPCHAR | Type::NAME => {
             let v: String = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get string value: {e}"))
+                PlenumError::query_failed(format!("Failed to get string value: {}", describe(&e)))
             })?;
             serde_json::Value::String(v)
         }
 
         // JSON types
         Type::JSON | Type::JSONB => {
-            let v: serde_json::Value = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get JSON value: {e}")))?;
+            let v: serde_json::Value = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get JSON value: {}", describe(&e)))
+            })?;
             v
         }
 
         // BYTEA (binary data) - encode as Base64
         Type::BYTEA => {
             let v: Vec<u8> = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get bytea value: {e}"))
+                PlenumError::query_failed(format!("Failed to get bytea value: {}", describe(&e)))
             })?;
             use base64::Engine;
             let encoded = base64::engine::general_purpose::STANDARD.encode(&v);
@@ -1163,14 +1182,20 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
         Type::TIMESTAMP => {
             use chrono::NaiveDateTime;
             let v: NaiveDateTime = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get timestamp value: {e}"))
+                PlenumError::query_failed(format!(
+                    "Failed to get timestamp value: {}",
+                    describe(&e)
+                ))
             })?;
             serde_json::Value::String(v.format("%Y-%m-%dT%H:%M:%S").to_string())
         }
         Type::TIMESTAMPTZ => {
             use chrono::{DateTime, Utc};
             let v: DateTime<Utc> = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get timestamptz value: {e}"))
+                PlenumError::query_failed(format!(
+                    "Failed to get timestamptz value: {}",
+                    describe(&e)
+                ))
             })?;
             serde_json::Value::String(v.to_rfc3339())
         }
@@ -1178,27 +1203,27 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
         // Date
         Type::DATE => {
             use chrono::NaiveDate;
-            let v: NaiveDate = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get date value: {e}")))?;
+            let v: NaiveDate = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get date value: {}", describe(&e)))
+            })?;
             serde_json::Value::String(v.format("%Y-%m-%d").to_string())
         }
 
         // Time
         Type::TIME => {
             use chrono::NaiveTime;
-            let v: NaiveTime = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get time value: {e}")))?;
+            let v: NaiveTime = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get time value: {}", describe(&e)))
+            })?;
             serde_json::Value::String(v.format("%H:%M:%S").to_string())
         }
 
         // UUID
         Type::UUID => {
             use uuid::Uuid;
-            let v: Uuid = row
-                .try_get(idx)
-                .map_err(|e| PlenumError::query_failed(format!("Failed to get UUID value: {e}")))?;
+            let v: Uuid = row.try_get(idx).map_err(|e| {
+                PlenumError::query_failed(format!("Failed to get UUID value: {}", describe(&e)))
+            })?;
             serde_json::Value::String(v.to_string())
         }
 
@@ -1208,7 +1233,7 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
             // For arrays, we'll use a simple string representation for MVP
             // Full array support would require recursive type handling
             let v: String = row.try_get(idx).map_err(|e| {
-                PlenumError::query_failed(format!("Failed to get array value: {e}"))
+                PlenumError::query_failed(format!("Failed to get array value: {}", describe(&e)))
             })?;
             serde_json::Value::String(v)
         }
@@ -1219,7 +1244,7 @@ fn postgres_value_to_json(row: &Row, idx: usize) -> Result<serde_json::Value> {
                 PlenumError::query_failed(format!(
                     "Failed to convert PostgreSQL type '{}' to JSON: {}",
                     col_type.name(),
-                    e
+                    describe(&e)
                 ))
             })?;
             serde_json::Value::String(v)
