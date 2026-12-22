@@ -622,7 +622,7 @@ mod tests {
         let base = make_view("v", Some("SELECT 1"), vec![a.clone()]);
         for target in [
             make_view("v", Some("SELECT 2"), vec![a.clone()]),
-            make_view("v", Some("SELECT 1"), vec![a.clone(), make_col("b", "int", false)]),
+            make_view("v", Some("SELECT 1"), vec![a, make_col("b", "int", false)]),
             make_view("v", Some("SELECT 1"), vec![]),
             make_view("v", Some("SELECT 1"), vec![make_col("a", "text", false)]),
         ] {
