@@ -1,5 +1,17 @@
 //! `DuckDB` offline parity with the live `MySQL` and `PostgreSQL` suites.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "duckdb")]
 
 use plenum::engine::duckdb::DuckDbEngine;
@@ -1044,7 +1056,8 @@ async fn index_columns_survive_hostile_names_and_expressions() {
         .iter()
         .enumerate()
         .map(|(i, column)| format!("CREATE INDEX ix_{i} ON t(plain, {column});"))
-        .collect::<String>();
+        .collect::<Vec<_>>()
+        .concat();
     let (path, config) = seeded_db(
         "index_columns",
         &format!("CREATE TABLE t (plain VARCHAR, {definitions}); {indexes}"),
@@ -1083,7 +1096,8 @@ fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
             let config = ConnectionConfig::duckdb(":memory:".into());
             let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
-            done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)))
+            let _ =
+                done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)));
         });
         let result = outcome
             .recv_timeout(std::time::Duration::from_secs(20))

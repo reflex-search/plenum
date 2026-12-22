@@ -51,13 +51,10 @@ struct Request {
     params: Option<Value>,
 }
 
-/// Answer requests from stdin until it closes.
+/// Answer requests from stdin until it closes, or fail when stdin or stdout does.
 ///
 /// Lines without a usable `id` (notifications, unparseable input) get no response, because strict
 /// clients drop the connection on one.
-///
-/// # Errors
-/// When stdin or stdout fails.
 pub async fn serve(binding: &Binding) -> io::Result<()> {
     for line in BufReader::new(io::stdin()).lines() {
         let Ok(Request { id: Some(id), method, params, .. }) = serde_json::from_str(&line?) else {
@@ -68,6 +65,7 @@ pub async fn serve(binding: &Binding) -> io::Result<()> {
     Ok(())
 }
 
+#[expect(clippy::disallowed_methods, reason = "stdout carries the JSON-RPC responses")]
 fn respond(response: &Value) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{response}")?;

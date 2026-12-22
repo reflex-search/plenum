@@ -43,7 +43,7 @@ pub struct QueryInput {
     /// Values bound to the statement's placeholders in order: $1, $2 for postgres, ? for the other
     /// engines. On the command line repeat `--param`; each value is read as JSON (5, true, null,
     /// "text") and otherwise as text.
-    #[arg(long = "param", value_name = "PARAM", value_parser = parse_param)]
+    #[arg(long = "param", value_name = "PARAM", value_parser = |raw: &str| Ok::<_, Infallible>(parse_param(raw)))]
     #[serde(default)]
     pub params: Vec<Value>,
 
@@ -86,8 +86,8 @@ pub struct QueryInput {
     pub explain_format: Option<ExplainFormat>,
 }
 
-fn parse_param(raw: &str) -> std::result::Result<Value, Infallible> {
-    Ok(serde_json::from_str(raw).unwrap_or_else(|_| Value::from(raw)))
+fn parse_param(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| Value::from(raw))
 }
 
 /// What `query` returns.
@@ -182,7 +182,7 @@ mod tests {
             ("\"5\"", json!("5")),
             ("a@x", json!("a@x")),
         ] {
-            assert_eq!(parse_param(raw), Ok(value));
+            assert_eq!(parse_param(raw), value);
         }
     }
 }

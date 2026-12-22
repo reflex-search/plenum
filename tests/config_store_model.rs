@@ -7,6 +7,19 @@
 //! A writer that gives up waiting for the lock is the same as one that crashes before it has it.
 //! Removing a leftover temporary file and creating the new one is a single step here.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use stateright::{Checker, Model, Property};
 
 const WRITERS: usize = 3;

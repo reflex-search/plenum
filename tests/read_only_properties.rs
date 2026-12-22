@@ -1,5 +1,18 @@
 //! Properties of the read-only check, over a fixed random seed.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use plenum::capability::dialects;
 use plenum::capability::token::lex;
 use plenum::{DatabaseType, ReadOnlySql};

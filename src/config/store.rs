@@ -171,6 +171,7 @@ struct ConfigLock {
 }
 
 impl ConfigLock {
+    #[expect(clippy::disallowed_methods, reason = "opens the config's lock file")]
     fn acquire(target: &Path, wait: Duration) -> Result<Self> {
         let path = with_suffix(target, ".lock");
         let failed = |reason: String| {
@@ -227,6 +228,7 @@ fn replace_file(target: &Path, contents: &str, private: bool) -> io::Result<()> 
 }
 
 /// Opening the old file for writing refuses the save if the user made that file read-only.
+#[expect(clippy::disallowed_methods, reason = "the one place that writes a config file")]
 fn write_temp(temp: &Path, target: &Path, contents: &str, private: bool) -> io::Result<()> {
     let replaced = match OpenOptions::new().write(true).open(target) {
         Ok(file) => Some(file.metadata()?),

@@ -3,6 +3,18 @@
 //! Every request here is written once, as MCP tool arguments, and sent to the compiled binary both
 //! ways: as CLI flags and as a `tools/call`. Both must give the same data or the same error code.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "sqlite")]
 
 use serde_json::{json, Map, Value};

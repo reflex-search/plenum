@@ -1,5 +1,17 @@
 //! Unusual values, sizes and statements through the `SQLite` engine.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "sqlite")]
 
 use plenum::{Capabilities, ConnectionConfig};
@@ -584,7 +596,7 @@ async fn test_dynamic_typing_all_storage_classes() {
 
     assert_eq!(v(0).as_i64(), Some(42));
     assert!(v(1).is_f64());
-    #[allow(clippy::approx_constant)]
+    #[expect(clippy::approx_constant, reason = "the stored value, not pi")]
     let expected_float = 3.14_f64;
     assert!((v(1).as_f64().unwrap() - expected_float).abs() < 1e-12);
     assert_eq!(v(2).as_str(), Some("hi"));

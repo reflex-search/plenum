@@ -8,6 +8,7 @@ use plenum::{
 use schemars::schema_for;
 use std::fs;
 
+#[expect(clippy::disallowed_methods, reason = "writes the checked-in schemas")]
 fn main() -> std::io::Result<()> {
     let schemas: &[(&str, schemars::schema::RootSchema)] = &[
         ("schemas/error_envelope.json", schema_for!(ErrorEnvelope)),

@@ -2,8 +2,8 @@
 
 pub(super) const VERSION: &str = "SELECT sqlite_version()";
 
-pub(super) const TABLES: &str = "SELECT name FROM sqlite_master
-     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+pub(super) const TABLES: &str = r"SELECT name FROM sqlite_master
+     WHERE type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\'
      ORDER BY name";
 
 pub(super) const VIEWS: &str = "SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name";

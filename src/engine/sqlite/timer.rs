@@ -53,7 +53,7 @@ mod tests {
         assert_eq!(observed.recv_timeout(SOON), Ok(()));
         assert_eq!(observed.recv_timeout(SOON), Ok(()));
         drop(timer);
-        while let Ok(()) = observed.recv_timeout(SOON) {}
+        while observed.recv_timeout(SOON).is_ok() {}
         assert_eq!(observed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected));
     }
 

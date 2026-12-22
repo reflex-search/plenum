@@ -207,11 +207,7 @@ fn test_mysql_disable_mode_no_ssl_opts() {
 
 /// Verify an encrypted (`sslmode=require`) connection succeeds against a `MySQL` server.
 ///
-/// The stock `mysql:8.0` image serves auto-generated self-signed certificates whose CA
-/// is not in any system trust store and whose CN does not match `localhost`, so
-/// `verify-ca`/`verify-full` cannot succeed against it without provisioning custom certs.
-/// `require` establishes TLS while accepting the self-signed cert, which is the property
-/// this integration test exercises: that TLS negotiation works end-to-end.
+/// The stock `mysql:8.0` image has a self-signed certificate, so only `require` can succeed.
 #[tokio::test]
 #[ignore = "Requires running MySQL instance with TLS enabled"]
 async fn test_mysql_tls_require_connects() {

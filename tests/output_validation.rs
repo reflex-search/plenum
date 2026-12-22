@@ -10,6 +10,18 @@
 //!
 //! Uses `insta` for snapshot testing to detect unintended output changes.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "sqlite")]
 
 use plenum::{Capabilities, ConnectionConfig, ErrorEnvelope, Metadata, SuccessEnvelope};

@@ -36,6 +36,7 @@ impl StoredConnection {
 }
 
 /// Run a command with `sh -c` and return its trimmed stdout. Failure or empty output is an error.
+#[expect(clippy::disallowed_methods, reason = "the one place that runs a command")]
 pub fn run_password_command(command: &str) -> Result<String> {
     let output = std::process::Command::new("sh").arg("-c").arg(command).output().map_err(|e| {
         PlenumError::config_error(format!("Failed to execute password_command: {e}"))
@@ -60,6 +61,7 @@ pub fn run_password_command(command: &str) -> Result<String> {
 }
 
 /// Read a non-empty value from exactly the named environment variable.
+#[expect(clippy::disallowed_methods, reason = "the one place that reads the environment")]
 pub fn read_env(var: &str) -> Result<String> {
     match std::env::var(var) {
         Ok(value) if !value.is_empty() => Ok(value),

@@ -15,6 +15,7 @@ pub const CONTRACT_VERSION: &str = "1";
 ///
 /// # Errors
 /// When stdout cannot be written.
+#[expect(clippy::disallowed_methods, reason = "the one place the CLI prints")]
 pub fn emit(envelope: &impl Serialize) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(envelope)?;
     line.push(b'\n');
@@ -108,21 +109,13 @@ pub struct McpServerConfig {
     /// Executable to launch (always `"plenum"`).
     pub command: String,
 
-    /// Arguments passed to the executable. Reflects the W1 launch flags
-    /// (`mcp --project-path <path> --name <name>`) for the connection just saved.
+    /// Arguments passed to the executable: `mcp --project-path <path> --name <name>`.
     pub args: Vec<String>,
 }
 
-/// Ready-to-paste `mcpServers` configuration block emitted after `plenum connect`
-/// saves a connection.
+/// Ready-to-paste `mcpServers` block for the connection just saved.
 ///
-/// The agent operator can copy this verbatim into an MCP host config (e.g.
-/// `claude_desktop_config.json`) to wire up the Plenum MCP server for the saved
-/// connection without consulting setup documentation.
-///
-/// Only the connection's project path and name are encoded — never a credential
-/// or secret. Indirect credential sources remain resolved at connection time by
-/// the stored connection reference.
+/// It names the project path and connection, never a credential.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct McpStanza {
     /// Map of MCP server name to launch config. Always contains a single
@@ -132,12 +125,7 @@ pub struct McpStanza {
 }
 
 impl McpStanza {
-    /// Build the stanza for a connection that was just saved under
-    /// `project_path` with the given `name`.
-    ///
-    /// The MCP server binds resolution explicitly to `--project-path`/`--name`
-    /// (never inferring from cwd), so the emitted argv reproduces exactly that
-    /// binding.
+    /// The stanza that binds the MCP server to connection `name` of `project_path`.
     #[must_use]
     pub fn for_saved_connection(project_path: &str, name: &str) -> Self {
         let server = McpServerConfig {
@@ -156,13 +144,7 @@ impl McpStanza {
     }
 }
 
-/// Success `data` payload emitted by `plenum connect --save` after a connection
-/// is persisted.
-///
-/// Typing this envelope — rather than assembling it inline via
-/// `serde_json::json!` at the call site — keeps the emitted shape, including the
-/// nested [`McpStanza`], under `generate-schemas` + `tests/schema_drift.rs`
-/// coverage so the stanza cannot drift without a failing test.
+/// What `plenum connect --save` returns.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ConnectSaveResult {
     /// Name the connection was saved under.

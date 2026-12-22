@@ -78,11 +78,12 @@ fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<
     }
 
     let columns = columns(conn, name)?;
-    let primary_key: Vec<String> = columns
+    let key: BTreeMap<i64, String> = columns
         .iter()
-        .filter(|(_, in_key)| fields.primary_key && *in_key)
-        .map(|(column, _)| column.name.clone())
+        .filter(|(_, key_position)| fields.primary_key && *key_position > 0)
+        .map(|(column, key_position)| (*key_position, column.name.clone()))
         .collect();
+    let primary_key: Vec<String> = key.into_values().collect();
 
     Ok(TableInfo {
         name: name.to_string(),
@@ -100,8 +101,8 @@ fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<
     })
 }
 
-/// Columns of a table or view, each with whether it belongs to the primary key.
-fn columns(conn: &Connection, relation: &str) -> Result<Vec<(ColumnInfo, bool)>> {
+/// Columns of a table or view, each with its position in the primary key, or 0.
+fn columns(conn: &Connection, relation: &str) -> Result<Vec<(ColumnInfo, i64)>> {
     collect(conn, "read columns", sql::COLUMNS, [relation], |row| {
         let column = ColumnInfo {
             name: row.get(0)?,
@@ -110,7 +111,7 @@ fn columns(conn: &Connection, relation: &str) -> Result<Vec<(ColumnInfo, bool)>>
             default: row.get(3)?,
             comment: None,
         };
-        Ok((column, row.get::<_, i64>(4)? > 0))
+        Ok((column, row.get(4)?))
     })
 }
 

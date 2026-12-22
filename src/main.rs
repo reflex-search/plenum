@@ -1,5 +1,17 @@
 //! The command line: parse flags, call the command, print its envelope.
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::as_conversions,
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::unreachable,
+        reason = "test code"
+    )
+)]
+
 use std::process::ExitCode;
 
 use clap::error::{ContextKind, ContextValue};
@@ -93,10 +105,15 @@ async fn serve_mcp(binding: plenum::Result<Binding>) -> ExitCode {
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("MCP server error: {message}");
+            report_mcp_failure(&message);
             ExitCode::FAILURE
         }
     }
+}
+
+#[expect(clippy::print_stderr, reason = "stdout belongs to JSON-RPC here")]
+fn report_mcp_failure(message: &str) {
+    eprintln!("MCP server error: {message}");
 }
 
 fn report<T: Serialize>(command: &str, result: Result<Reply<T>, Failure>) -> ExitCode {
@@ -132,7 +149,7 @@ fn usage_error(error: &clap::Error) -> ExitCode {
     let command = cli.find_subcommand(&given).map_or("unknown", clap::Command::get_name);
     let message = usage_message(error);
     if command == "mcp" {
-        eprintln!("MCP server error: {message}");
+        report_mcp_failure(&message);
         return code;
     }
     print(&ErrorEnvelope::new("", command, ErrorInfo::new("INVALID_INPUT", message)), code)

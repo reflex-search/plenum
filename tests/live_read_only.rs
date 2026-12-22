@@ -3,6 +3,19 @@
 //! Needs `PLENUM_TEST_POSTGRES_DSN`, `PLENUM_TEST_MYSQL_DSN` and
 //! `PLENUM_TEST_MYSQL84_DSN`; `scripts/test-live.sh` provides the servers.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use plenum::capability::token::{lex, Dialect, Kind};
 use plenum::{DatabaseType, ReadOnlySql};
 use serde_json::Value;

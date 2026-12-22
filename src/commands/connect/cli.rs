@@ -84,7 +84,7 @@ type Answers = (Option<String>, StoredConnection, SaveLocation);
 fn ask(name: Option<String>, binding: &Binding) -> Result<Answers> {
     let (mut connections, _) = config::list_connections_raw(&binding.project_path()?)?;
     if connections.is_empty() {
-        eprintln!("No existing connections found. Let's create one.");
+        tell_user("No existing connections found. Let's create one.");
         return wizard(name);
     }
     let mut items: Vec<String> =
@@ -95,7 +95,7 @@ fn ask(name: Option<String>, binding: &Binding) -> Result<Answers> {
         return wizard(name);
     }
     let (name, stored) = connections.swap_remove(choice);
-    eprintln!("Connection '{name}' already exists and will be saved again unchanged.");
+    tell_user(&format!("Connection '{name}' already exists and will be saved again unchanged."));
     Ok((Some(name), stored, ask_save_location()?))
 }
 
@@ -118,7 +118,7 @@ fn address(stored: &StoredConnection) -> String {
 }
 
 fn wizard(name: Option<String>) -> Result<Answers> {
-    eprintln!("\n=== Create New Database Connection ===\n");
+    tell_user("\n=== Create New Database Connection ===\n");
     let engines =
         [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite, DatabaseType::DuckDB];
     let engine = engines[select("Select database engine", &engines)?];
@@ -175,6 +175,11 @@ fn set_credential(fields: &mut ConnectionFields, credential: Credential) {
             fields.keychain_account = Some(account);
         }
     }
+}
+
+#[expect(clippy::print_stderr, reason = "the interactive setup talks on stderr")]
+fn tell_user(message: &str) {
+    eprintln!("{message}");
 }
 
 fn ask_save_location() -> Result<SaveLocation> {

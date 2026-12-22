@@ -2,6 +2,7 @@
 name = "plenum"
 version = "2.1.1"
 edition = "2021"
+rust-version = "1.89"  # std::fs::File::lock
 authors = ["Plenum Contributors"]
 license = "MIT OR Apache-2.0"
 description = "Agent-first database control CLI with least-privilege execution"
@@ -27,6 +28,18 @@ path = "src/bin/generate_schemas.rs"
 name = "seed_duckdb"
 required-features = ["duckdb"]
 
+[[bench]]
+name = "connection"
+harness = false
+
+[[bench]]
+name = "introspection"
+harness = false
+
+[[bench]]
+name = "query"
+harness = false
+
 [dependencies]
 # CLI framework
 clap = { version = "4.5", features = ["derive"] }
@@ -38,14 +51,9 @@ schemars = "0.8"  # JSON schema generation for MCP tool definitions
 
 # Error handling
 thiserror = "1.0"
-anyhow = "1.0"
 
-# Async runtime (required by rmcp and async database drivers)
+# Async runtime (required by the async database drivers)
 tokio = { version = "1.0", features = ["full"] }
-
-# MCP server (official Rust SDK)
-# NOTE: MCP integration is planned for future release (Phase 7)
-# rmcp = { version = "0.12", features = ["transport-io"] }
 
 # Configuration management
 dialoguer = "0.11"  # Interactive prompts for connection setup
@@ -54,8 +62,6 @@ keyring = "3"       # OS keychain credential storage (macOS Keychain, Windows Cr
 
 # Database drivers (native drivers only, NO sqlx)
 # Maximum engine isolation - each driver is completely independent
-# NOTE: Made optional for Phase 0 to avoid build dependency issues
-# Will be enabled as required features in Phases 3-5 when implementing engines
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"], optional = true }  # PostgreSQL native driver
 postgres-native-tls = { version = "0.5", optional = true }  # TLS for tokio-postgres
 # `vendored` compiles OpenSSL from source so release builds do not depend on a

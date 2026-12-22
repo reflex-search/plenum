@@ -2,6 +2,19 @@
 //!
 //! Usage: `cargo run --example seed_duckdb -- <path.duckdb>`
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use duckdb::Connection;
 
 fn main() {

@@ -3,6 +3,18 @@
 //! Layers, each importing only from those before it: [`error`] and [`output`], [`capability`],
 //! [`engine`], [`config`], [`commands`], then the CLI (`main.rs`) and [`mcp`].
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::as_conversions,
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::unreachable,
+        reason = "test code"
+    )
+)]
+
 pub mod capability;
 pub mod commands;
 pub mod config;

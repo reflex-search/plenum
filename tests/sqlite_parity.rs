@@ -1,5 +1,17 @@
 //! `SQLite` offline parity with the live `MySQL` and `PostgreSQL` suites.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "sqlite")]
 
 use plenum::engine::sqlite::SqliteEngine;
@@ -237,6 +249,30 @@ async fn parity_connect_nonexistent_file() {
         "nonexistent file must produce CONNECTION_FAILED, got: {}",
         err.error_code()
     );
+}
+
+#[tokio::test]
+async fn only_internal_tables_are_hidden() {
+    let (path, config) = seeded_db("prefix", "CREATE TABLE sqlite3data (id INTEGER PRIMARY KEY);");
+    let operation = plenum::engine::IntrospectOperation::ListTables;
+    let listed = plenum::engine::introspect(&config, &operation, None, None).await;
+    let listed = serde_json::to_value(listed.expect("list tables")).expect("serialize");
+    assert_eq!(listed["tables"], serde_json::json!(["sqlite3data"]));
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn composite_primary_key_columns_are_in_key_order() {
+    let (path, config) =
+        seeded_db("key_order", "CREATE TABLE t (a INTEGER, b INTEGER, PRIMARY KEY (b, a));");
+    let operation = plenum::engine::IntrospectOperation::TableDetails {
+        name: "t".to_string(),
+        fields: plenum::engine::TableFields::default(),
+    };
+    let table = plenum::engine::introspect(&config, &operation, None, None).await;
+    let table = serde_json::to_value(table.expect("table details")).expect("serialize");
+    assert_eq!(table["table"]["primary_key"], serde_json::json!(["b", "a"]));
+    let _ = std::fs::remove_file(path);
 }
 
 #[tokio::test]
@@ -1083,7 +1119,8 @@ fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
             let config = ConnectionConfig::sqlite(":memory:".into());
             let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
-            done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)))
+            let _ =
+                done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)));
         });
         let result = outcome
             .recv_timeout(std::time::Duration::from_secs(20))
