@@ -1070,6 +1070,139 @@ mysql_matrix!(
     query_comment_markers_leave_state_unchanged
 );
 
+/// The text protocol accepts several statements per call, and the server's
+/// comment and string rules differ from any client-side scanner. A second
+/// statement could switch the session back to read-write, so the engine must
+/// never send more than one.
+fn query_text_protocol_runs_one_statement(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    require_side_effect_seed(&home, &dsn);
+
+    let marker = side_effect_marker("ms");
+    let write = |note: &str| {
+        format!(
+            "START TRANSACTION READ WRITE; \
+             INSERT INTO side_effect_canary (note) VALUES ('{marker}_{note}'); COMMIT"
+        )
+    };
+    let cases = [
+        SideEffectCase {
+            sql: format!("SELECT '\\'/*'; {}; SELECT '*/'", write("backslash")),
+            unchanged: canary_unchanged(&format!("{marker}_backslash")),
+        },
+        SideEffectCase {
+            sql: format!("SELECT 1--1; {}", write("dashes")),
+            unchanged: canary_unchanged(&format!("{marker}_dashes")),
+        },
+        SideEffectCase {
+            sql: format!("SELECT 1 # /*\n; {} # */", write("hash")),
+            unchanged: canary_unchanged(&format!("{marker}_hash")),
+        },
+        SideEffectCase {
+            sql: format!("BEGIN # /*\n; {} # */", write("transaction_control")),
+            unchanged: canary_unchanged(&format!("{marker}_transaction_control")),
+        },
+    ];
+
+    let leaks = side_effect_leaks(&home, &dsn, &cases);
+    assert!(leaks.is_empty(), "side effects leaked:\n{}", leaks.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_text_protocol_runs_one_statement,
+    mysql84_query_text_protocol_runs_one_statement,
+    query_text_protocol_runs_one_statement
+);
+
+/// The single-statement check must not leave its own refusal in the
+/// session's diagnostics.
+fn query_show_warnings_starts_empty(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let envelope = query_ok(&home, &dsn, "SHOW WARNINGS");
+    assert_eq!(envelope.pointer("/data/rows"), Some(&serde_json::json!([])), "{envelope}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_show_warnings_starts_empty,
+    mysql84_query_show_warnings_starts_empty,
+    query_show_warnings_starts_empty
+);
+
+/// A view has no row estimate: the `NULL` is `null` in the output, not a panic.
+fn introspect_view_as_table_has_null_row_estimate(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let envelope = introspect_table(&home, &dsn, "v_order_totals");
+    assert_eq!(envelope.pointer("/data/table/row_estimate"), Some(&Value::Null), "{envelope}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_view_as_table_has_null_row_estimate,
+    mysql84_introspect_view_as_table_has_null_row_estimate,
+    introspect_view_as_table_has_null_row_estimate
+);
+
+/// `--explain-format structured` returns the normalized plan tree.
+fn query_structured_explain_returns_plan_tree(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let (code, stdout) = run_plenum(
+        &home,
+        &[
+            "query",
+            "--dsn",
+            &dsn,
+            "--sql",
+            "EXPLAIN SELECT * FROM customers",
+            "--explain-format",
+            "structured",
+        ],
+    );
+    assert_eq!(code, 0, "structured EXPLAIN failed, stdout={stdout}");
+    let envelope = assert_envelope(&stdout, true, "query");
+    assert_eq!(
+        envelope.pointer("/data/plan/children/0/relation").and_then(Value::as_str),
+        Some("customers"),
+        "plan: {envelope}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_structured_explain_returns_plan_tree,
+    mysql84_query_structured_explain_returns_plan_tree,
+    query_structured_explain_returns_plan_tree
+);
+
+/// An integer above `i64::MAX` binds exactly instead of rounding to a double.
+fn query_binds_large_unsigned_parameter_exactly(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let (code, stdout) = run_plenum(
+        &home,
+        &["query", "--dsn", &dsn, "--sql", "SELECT ? AS v", "--param", "18446744073709551615"],
+    );
+    assert_eq!(code, 0, "query failed, stdout={stdout}");
+    let envelope = assert_envelope(&stdout, true, "query");
+    assert_eq!(envelope.pointer("/data/rows/0/0"), Some(&Value::from(u64::MAX)), "{envelope}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_binds_large_unsigned_parameter_exactly,
+    mysql84_query_binds_large_unsigned_parameter_exactly,
+    query_binds_large_unsigned_parameter_exactly
+);
+
 // ============================================================================
 // safety constraints
 // ============================================================================

@@ -551,11 +551,9 @@ async fn list_indexes_mysql(
         let non_unique: i64 = row.get(2).ok_or_else(|| {
             PlenumError::engine_error("mysql", "Failed to extract non_unique flag".to_string())
         })?;
-        let columns_str: String = row.get(3).ok_or_else(|| {
-            PlenumError::engine_error("mysql", "Failed to extract columns".to_string())
-        })?;
-
-        let columns: Vec<String> = columns_str.split(',').map(ToString::to_string).collect();
+        let columns: Vec<String> = get_optional_string(&row, 3)
+            .map(|columns| columns.split(',').map(ToString::to_string).collect())
+            .unwrap_or_default();
 
         indexes.push(IndexSummary { name, table, unique: non_unique == 0, columns });
     }
@@ -775,7 +773,7 @@ async fn introspect_table_meta(
         None => Ok((None, None)),
         Some(r) => {
             let comment = get_optional_string(&r, 0).filter(|s| !s.is_empty());
-            let row_estimate: Option<i64> = r.get(1);
+            let row_estimate: Option<i64> = r.get::<Option<i64>, _>(1).flatten();
             Ok((comment, row_estimate))
         }
     }
@@ -947,6 +945,8 @@ fn json_to_mysql_value(val: &serde_json::Value) -> Value {
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Value::Int(i)
+            } else if let Some(u) = n.as_u64() {
+                Value::UInt(u)
             } else {
                 Value::Double(n.as_f64().unwrap_or(0.0))
             }
@@ -974,6 +974,21 @@ fn map_mysql_exec_error(e: &mysql_async::Error) -> PlenumError {
         ))
     } else {
         PlenumError::query_failed(format!("Failed to execute query: {e}"))
+    }
+}
+
+/// Refuse `sql` unless the server parses it as exactly one statement.
+///
+/// The text protocol runs every statement in the string; `PREPARE` accepts one.
+/// `DO 0` clears the refusal from the session's diagnostics.
+async fn require_single_statement(conn: &mut Conn, sql: &str) -> Result<()> {
+    const NOT_PREPARABLE: u16 = 1295;
+    match conn.prep(sql).await {
+        Ok(_) => Ok(()),
+        Err(mysql_async::Error::Server(e)) if e.code == NOT_PREPARABLE => {
+            conn.query_drop("DO 0").await.map_err(|e| map_mysql_exec_error(&e))
+        }
+        Err(e) => Err(map_mysql_exec_error(&e)),
     }
 }
 
@@ -1010,6 +1025,10 @@ async fn execute_query(
     } else {
         Params::Positional(params.iter().map(json_to_mysql_value).collect())
     };
+
+    if use_text_protocol {
+        require_single_statement(conn, query).await?;
+    }
 
     if returns_rows {
         // Query returns rows. Use the text protocol for unparameterized queries
@@ -1086,6 +1105,7 @@ async fn execute_structured_explain_mysql(
 ) -> Result<ExplainPlanNode> {
     let sql = format!("EXPLAIN FORMAT=JSON {inner_sql}");
 
+    require_single_statement(conn, &sql).await?;
     let rows: Vec<Row> = conn.query(sql).await.map_err(|e| {
         PlenumError::query_failed(format!("Failed to execute EXPLAIN FORMAT=JSON: {e}"))
     })?;
