@@ -1,6 +1,6 @@
 //! Driver errors as `PlenumError`.
 
-use tokio_postgres::{error::SqlState, Error};
+use tokio_postgres::{error::SqlState, types::Type, Error};
 
 use crate::error::PlenumError;
 
@@ -27,6 +27,26 @@ pub(super) fn query_error(action: &str, e: &Error) -> PlenumError {
     } else {
         PlenumError::query_failed(format!("Failed to {action}: {}", describe(e)))
     }
+}
+
+/// `INVALID_INPUT` when the server could not read a parameter as its expected type.
+pub(super) fn execute_error(e: &Error, types: &[Type]) -> PlenumError {
+    let refused = e.as_db_error().and_then(|db| refused_parameter(db.where_()?));
+    let expected = refused.and_then(|position| types.get(position.checked_sub(1)?));
+    match (refused, expected) {
+        (Some(position), Some(expected)) => PlenumError::invalid_input(format!(
+            "Parameter ${position} cannot be bound as the expected type {}: {}",
+            expected.name(),
+            describe(e)
+        )),
+        _ => query_error("execute query", e),
+    }
+}
+
+/// The position in a server context such as `unnamed portal parameter $2 = '...'`.
+pub(super) fn refused_parameter(context: &str) -> Option<usize> {
+    let (_, rest) = context.split_once("portal parameter $")?;
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 pub(super) fn is_statement_timeout(e: &Error) -> bool {

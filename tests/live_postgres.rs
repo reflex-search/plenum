@@ -1,10 +1,10 @@
-//! Live `PostgreSQL` integration tests (REF-274 / REF-275 / REF-277).
+//! Live `PostgreSQL` integration tests.
 //!
 //! Every test in this file drives the compiled `plenum` binary end-to-end
 //! against a real `PostgreSQL` server, so the CLI + JSON contract is what's
 //! under test, not internal APIs.
 //!
-//! Full matrix (REF-277):
+//! Full matrix:
 //! - connect: valid creds, wrong password → normalized error, `password_env`
 //!   and `password_command` credential sources
 //! - introspect: tables, columns + type names (arrays / JSONB / enums),
@@ -146,7 +146,6 @@ fn postgres16_smoke_connect_introspect_select() {
     let parts = parse_dsn(&dsn);
     let home = scratch_home("smoke16");
 
-    // 1. connect --test: liveness + server metadata, nothing saved.
     let (code, stdout) = run_plenum(
         &home,
         &[
@@ -169,7 +168,6 @@ fn postgres16_smoke_connect_introspect_select() {
     assert_eq!(code, 0, "connect --test failed, stdout={stdout}");
     assert_envelope(&stdout, true, "connect");
 
-    // 2. introspect --list-tables: seeded tables must be visible.
     let (code, stdout) = run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-tables"]);
     assert_eq!(code, 0, "introspect failed, stdout={stdout}");
     let envelope = assert_envelope(&stdout, true, "introspect");
@@ -182,7 +180,6 @@ fn postgres16_smoke_connect_introspect_select() {
         );
     }
 
-    // 3. SELECT against seeded data.
     let (code, stdout) = run_plenum(
         &home,
         &["query", "--dsn", &dsn, "--sql", "SELECT id, name FROM customers ORDER BY id"],
@@ -199,8 +196,6 @@ fn postgres16_smoke_connect_introspect_select() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
-
-// ===== Shared helpers for the full matrix (REF-277) =====
 
 /// Assert an error envelope carries the expected stable error code.
 fn assert_error_code(envelope: &Value, code: &str) {
@@ -321,8 +316,6 @@ fn string_vec(value: &Value) -> Vec<String> {
         .map(|v| v.as_str().expect("array of strings").to_string())
         .collect()
 }
-
-// ===== connect =====
 
 /// `connect --test` with valid credentials returns server metadata matching
 /// the `connect_success.json` contract.
@@ -453,7 +446,6 @@ fn postgres16_connect_password_env_source() {
     assert_eq!(code, 0, "connect --save with --password-env failed, stdout={stdout}");
     assert_envelope(&stdout, true, "connect");
 
-    // The stored config must reference the env var, never the plaintext password.
     let config = std::fs::read_to_string(home.join(".plenum").join("config.json"))
         .expect("local config written by connect --save local");
     assert!(config.contains(PW_VAR), "saved config must record the env var name: {config}");
@@ -462,7 +454,6 @@ fn postgres16_connect_password_env_source() {
         "saved config must not contain the plaintext password: {config}"
     );
 
-    // Query resolves the password from the environment at use time.
     let (code, stdout) = run_plenum_env(
         &home,
         &["query", "--name", "envconn", "--sql", "SELECT count(*) FROM customers"],
@@ -476,7 +467,6 @@ fn postgres16_connect_password_env_source() {
         "expected the 3 seeded customers: {envelope}"
     );
 
-    // Without the env var the query must fail fast with a structured error.
     let (code, stdout) = run_plenum(&home, &["query", "--name", "envconn", "--sql", "SELECT 1"]);
     assert_ne!(code, 0, "query without the password env var must fail, stdout={stdout}");
     let envelope: Value =
@@ -544,8 +534,6 @@ fn postgres16_connect_password_command_source() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
-
-// ===== introspect =====
 
 /// Column type names on the seeded `type_matrix` table, including the
 /// PostgreSQL-specific families: arrays, JSONB, and enum types.
@@ -615,7 +603,6 @@ fn postgres16_introspect_composite_pk_and_fk() {
     let dsn = require_dsn(POSTGRES_DSN_VAR);
     let home = scratch_home("compfk");
 
-    // Single-column FK: orders → customers.
     let orders = introspect_table(&home, &dsn, &[], "orders");
     assert_eq!(
         string_vec(&orders["primary_key"]),
@@ -631,7 +618,6 @@ fn postgres16_introspect_composite_pk_and_fk() {
     assert_eq!(fk_customer["referenced_table"].as_str(), Some("customers"));
     assert_eq!(string_vec(&fk_customer["referenced_columns"]), vec!["id".to_string()]);
 
-    // Composite FK: order_items → orders on (customer_id, order_no).
     let items = introspect_table(&home, &dsn, &[], "order_items");
     assert_eq!(
         string_vec(&items["primary_key"]),
@@ -683,7 +669,6 @@ fn postgres16_introspect_indexes() {
         .unwrap_or_else(|| panic!("uq_customers_email missing: {customers}"));
     assert_eq!(unique_email["unique"].as_bool(), Some(true), "email index: {unique_email}");
 
-    // --list-indexes filtered by table returns the same index with its table.
     let (code, stdout) =
         run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-indexes", "order_items"]);
     assert_eq!(code, 0, "introspect --list-indexes failed, stdout={stdout}");
@@ -771,8 +756,6 @@ fn postgres16_introspect_multiple_schemas() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-// ===== query: allowed operations =====
-
 /// SELECT round-trips seeded values — unicode/emoji strings, booleans, JSONB,
 /// and an all-NULL row — with the column list intact.
 #[test]
@@ -815,7 +798,6 @@ fn postgres16_query_select_seeded_values() {
         rows[0][4].as_str().unwrap_or_default().contains("green 🌿"),
         "array round-trip: {rows:?}"
     );
-    // Row 3 is the all-NULL row.
     for (idx, cell) in rows[2].as_array().expect("row array").iter().enumerate() {
         assert!(cell.is_null(), "row 3 column {idx} should be NULL: {rows:?}");
     }
@@ -862,8 +844,6 @@ fn postgres16_query_transaction_control_allowed() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-// ===== query: denied operations =====
-
 /// Every write/DDL statement class is rejected with `CAPABILITY_VIOLATION`
 /// before execution, and the database state is proven unchanged afterwards.
 #[test]
@@ -903,7 +883,6 @@ fn postgres16_query_denied_writes_leave_state_unchanged() {
         assert_error_code(&envelope, "CAPABILITY_VIOLATION");
     }
 
-    // Re-query: nothing changed.
     assert_eq!(
         scalar_query(&home, &dsn, customer_count_sql),
         customers_before,
@@ -925,7 +904,6 @@ fn postgres16_query_denied_writes_leave_state_unchanged() {
         !tables_after.to_string().contains("plenum_should_not_exist"),
         "denied CREATE TABLE leaked a table: {tables_after}"
     );
-    // TRUNCATE proof: order_items still has its 4 seeded rows.
     assert_eq!(
         scalar_query(&home, &dsn, "SELECT count(*) FROM order_items").as_i64(),
         Some(4),
@@ -934,8 +912,6 @@ fn postgres16_query_denied_writes_leave_state_unchanged() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
-
-// ===== query: side effects inside accepted statements =====
 
 /// A statement the classifier accepts as read-only, and a scalar check that
 /// returns `true` while the database is unchanged.
@@ -1209,7 +1185,96 @@ fn postgres16_query_errors_name_the_server_cause() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-// ===== safety constraints =====
+/// Run `sql` with one bound parameter, given as the CLI's `--param` text.
+fn query_with_param(home: &Path, dsn: &str, sql: &str, param: &str) -> (i32, String) {
+    let param = format!("--param={param}");
+    run_plenum(home, &["query", "--dsn", dsn, "--sql", sql, &param])
+}
+
+/// A JSON parameter binds as the type the statement expects.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_params_bind_as_the_expected_type() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("param_types");
+
+    let mut failures = Vec::new();
+    for (sql, param, expected) in [
+        ("SELECT $1::int2", "41", serde_json::json!(41)),
+        ("SELECT $1::int4", "-41", serde_json::json!(-41)),
+        ("SELECT $1::int8", "9223372036854775807", serde_json::json!(i64::MAX)),
+        ("SELECT $1::numeric::text", "41", serde_json::json!("41")),
+        ("SELECT $1::numeric::text", "1.10", serde_json::json!("1.1")),
+        (
+            "SELECT $1::numeric::text",
+            "18446744073709551615",
+            serde_json::json!("18446744073709551615"),
+        ),
+        ("SELECT $1::float4", "1.5", serde_json::json!(1.5)),
+        ("SELECT $1::float4::text", "0.1", serde_json::json!("0.1")),
+        ("SELECT $1::float8", "41", serde_json::json!(41.0)),
+        ("SELECT $1::float8", "0.1", serde_json::json!(0.1)),
+        ("SELECT $1::text", "41", serde_json::json!("41")),
+        ("SELECT $1::text", "it's", serde_json::json!("it's")),
+        ("SELECT $1::bool", "true", serde_json::json!(true)),
+        ("SELECT $1::bool", "false", serde_json::json!(false)),
+        ("SELECT $1::date", "2024-01-15", serde_json::json!("2024-01-15")),
+        ("SELECT $1::int4", "null", Value::Null),
+        ("SELECT $1::bool", "null", Value::Null),
+        ("SELECT $1::text", "null", Value::Null),
+        ("SELECT $1::jsonb", r#"{"a":[1,null]}"#, serde_json::json!({"a": [1, null]})),
+        ("SELECT name FROM customers WHERE id = $1", "1", serde_json::json!("Ada Lovelace")),
+        ("SELECT COUNT(*) FROM type_matrix WHERE c_mood = $1", "happy", serde_json::json!(1)),
+    ] {
+        let (_, stdout) = query_with_param(&home, &dsn, sql, param);
+        let envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+        if envelope.pointer("/data/rows/0/0") != Some(&expected) {
+            failures.push(format!("{sql} with {param}: expected {expected}, got {envelope}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A value that cannot fit is refused, never truncated, rounded or coerced.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_params_that_cannot_fit_are_refused() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("param_misfit");
+
+    let mut failures = Vec::new();
+    for (ty, param) in [
+        ("int2", "70000"),
+        ("int4", "2147483648"),
+        ("int8", "18446744073709551615"),
+        ("int4", "1.5"),
+        ("int4", "true"),
+        ("int4", "abc"),
+        ("float4", "16777217"),
+        ("float4", "0.123456789"),
+        ("float4", "1e300"),
+        ("float8", "9007199254740993"),
+        ("bool", "1"),
+        ("date", "20240115"),
+        ("date", "nope"),
+    ] {
+        let (_, stdout) = query_with_param(&home, &dsn, &format!("SELECT $1::{ty}"), param);
+        let envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+        let code = envelope.pointer("/error/code").and_then(Value::as_str);
+        let message = envelope.pointer("/error/message").and_then(Value::as_str).unwrap_or("");
+        if code != Some("INVALID_INPUT") || !message.contains("$1") || !message.contains(ty) {
+            failures.push(format!("{ty} with {param}: {envelope}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let (_, stdout) = query_with_param(&home, &dsn, "SELECT 1", "2");
+    assert!(stdout.contains("expects 0 parameters, got 1"), "{stdout}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
 
 /// `max_rows` truncates the >1,000-row table at a row boundary and signals
 /// truncation + pagination metadata.
@@ -1219,7 +1284,6 @@ fn postgres16_query_max_rows_truncation() {
     let dsn = require_dsn(POSTGRES_DSN_VAR);
     let home = scratch_home("maxrows");
 
-    // The seed guarantees >1,000 rows.
     assert_eq!(
         scalar_query(&home, &dsn, "SELECT count(*) FROM bulk_rows").as_i64(),
         Some(1500),
@@ -1250,7 +1314,6 @@ fn postgres16_query_max_rows_truncation() {
     assert_eq!(envelope.pointer("/meta/next_offset").and_then(Value::as_u64), Some(100));
     assert_eq!(rows[0][0].as_i64(), Some(1), "first page starts at n=1: {envelope}");
 
-    // Pagination continues deterministically from next_offset.
     let (code, stdout) = run_plenum(
         &home,
         &[
@@ -1296,8 +1359,6 @@ fn postgres16_query_timeout_via_pg_sleep() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-// ===== envelope contract =====
-
 /// Identical inputs produce identical outputs once `execution_ms` is
 /// redacted, for both query and introspect, and stdout parses as exactly
 /// one JSON document (no logs, no diagnostics).
@@ -1317,8 +1378,6 @@ fn postgres16_envelope_determinism_and_json_only_stdout() {
         assert_eq!(code_a, 0, "first run failed, stdout={stdout_a}");
         assert_eq!(code_b, 0, "second run failed, stdout={stdout_b}");
 
-        // Stdout is a single JSON document: parsing the entire stream as one
-        // value succeeds only when nothing else is interleaved.
         let envelope_a: Value = serde_json::from_str(stdout_a.trim()).expect("stdout is JSON only");
         let envelope_b: Value = serde_json::from_str(stdout_b.trim()).expect("stdout is JSON only");
 

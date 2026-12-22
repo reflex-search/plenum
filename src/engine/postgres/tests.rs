@@ -1,10 +1,12 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_postgres::types::{Kind, Type};
 use tokio_postgres::{Client, Config, NoTls};
 
 use super::connect::{build_config, tls_connector, Session};
-use super::error::is_statement_timeout;
+use super::error::{is_statement_timeout, refused_parameter};
 use super::explain::normalize_plan_node;
 use super::introspect::{index_columns, target_schema};
+use super::values::json_to_param;
 use super::PostgresEngine;
 use crate::engine::{
     Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, ExplainFormat,
@@ -596,4 +598,19 @@ async fn test_native_explain_path_unchanged_postgres() {
     let qr = result.unwrap();
     assert!(qr.plan.is_none(), "plan must be absent in native mode");
     assert!(!qr.rows.is_empty(), "native mode must return raw plan rows");
+}
+
+#[test]
+fn test_refused_parameter_reads_the_position_from_the_server_context() {
+    assert_eq!(refused_parameter("unnamed portal parameter $12 = '...'"), Some(12));
+    assert_eq!(refused_parameter("unnamed portal parameter $1"), Some(1));
+    assert_eq!(refused_parameter("SQL function \"f\" statement 1"), None);
+}
+
+#[test]
+fn test_domain_parameter_follows_its_base_type() {
+    let domain = Type::new("rating".into(), 1, Kind::Domain(Type::FLOAT4), "public".into());
+    assert!(json_to_param(1, &serde_json::json!(1.5), &domain).is_ok());
+    let error = json_to_param(3, &serde_json::json!(16_777_217), &domain).unwrap_err().to_string();
+    assert!(error.contains("$3") && error.contains("rating"), "{error}");
 }

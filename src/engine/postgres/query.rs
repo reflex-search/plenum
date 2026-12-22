@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::Client;
 
-use super::error::{engine_error, query_error};
+use super::error::{engine_error, execute_error, query_error};
 use super::values::{json_to_param, row_to_json, Param};
 use super::{explain, sql};
 use crate::capability::ReadOnlySql;
@@ -76,25 +76,33 @@ async fn fetch(
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     let statement = client.prepare(query).await.map_err(|e| query_error("prepare query", &e))?;
-    let params: Vec<Param> = params.iter().map(json_to_param).collect::<Result<_>>()?;
+    let types = statement.params();
+    if params.len() != types.len() {
+        return Err(PlenumError::invalid_input(format!(
+            "The statement expects {} parameters, got {}",
+            types.len(),
+            params.len()
+        )));
+    }
+    let params: Vec<Param> = (1..)
+        .zip(params.iter().zip(types))
+        .map(|(position, (value, expected))| json_to_param(position, value, expected))
+        .collect::<Result<_>>()?;
     let params: Vec<&(dyn ToSql + Sync)> = params
         .iter()
         .map(|param| {
-            let param: &(dyn ToSql + Sync) = param.as_ref();
+            let param: &(dyn ToSql + Sync) = param;
             param
         })
         .collect();
 
     if statement.columns().is_empty() {
-        let affected = client
-            .execute(&statement, &params)
-            .await
-            .map_err(|e| query_error("execute query", &e))?;
+        let affected =
+            client.execute(&statement, &params).await.map_err(|e| execute_error(&e, types))?;
         return Ok(QueryResult { rows_affected: Some(affected), ..empty_result() });
     }
 
-    let rows =
-        client.query(&statement, &params).await.map_err(|e| query_error("execute query", &e))?;
+    let rows = client.query(&statement, &params).await.map_err(|e| execute_error(&e, types))?;
     let offset = caps.offset.unwrap_or(0);
     let max_rows = caps.max_rows.unwrap_or(usize::MAX);
     Ok(QueryResult {
