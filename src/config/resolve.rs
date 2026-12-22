@@ -2,9 +2,7 @@
 
 use std::path::Path;
 
-use crate::config::store::{
-    get_current_project_path, global_config_path, load_registry, local_config_path_in, project_key,
-};
+use crate::config::store::{global_config_path, load_registry, local_config_path_in, project_key};
 use crate::config::types::{ConnectionRegistry, ProjectConfig, StoredConnection};
 use crate::engine::ConnectionConfig;
 use crate::error::{PlenumError, Result};
@@ -16,13 +14,6 @@ fn load_merged(project_dir: &Path) -> Result<ConnectionRegistry> {
     let global = load_registry(&global_config_path()?)?;
     let local = load_registry(&local_config_path_in(project_dir))?;
     Ok(overlay(global, local))
-}
-
-fn load_for_current_dir() -> Result<ConnectionRegistry> {
-    let current_dir = std::env::current_dir().map_err(|e| {
-        PlenumError::config_error(format!("Could not determine current directory: {e}"))
-    })?;
-    load_merged(&current_dir)
 }
 
 fn overlay(global: ConnectionRegistry, local: ConnectionRegistry) -> ConnectionRegistry {
@@ -70,64 +61,19 @@ fn available(project: &ProjectConfig) -> Vec<&String> {
     project.connections.keys().collect()
 }
 
-/// Resolve a connection using the local config of the current directory.
-pub fn resolve_connection(
-    project_path: Option<&str>,
-    name: Option<&str>,
-) -> Result<(ConnectionConfig, bool)> {
-    let path = match project_path {
-        Some(path) => path.to_string(),
-        None => get_current_project_path()?,
-    };
-    find(&load_for_current_dir()?, &path, name)?.resolve()
-}
-
 /// Resolve a connection using the local config of `project_path`, whatever the current directory.
 pub fn resolve_connection_in_project(
     project_path: &str,
     name: Option<&str>,
-) -> Result<(ConnectionConfig, bool)> {
+) -> Result<ConnectionConfig> {
     let registry = load_merged(Path::new(project_path))?;
     find(&registry, &project_key(project_path), name)?.resolve()
 }
 
-/// List the connections of all projects, skipping those whose password cannot be resolved.
-pub fn list_connections() -> Result<Vec<(String, String, ConnectionConfig)>> {
-    let mut connections = Vec::new();
-    for (path, project) in load_for_current_dir()?.projects {
-        for (name, config) in resolvable(&path, &project) {
-            connections.push((path.clone(), name, config));
-        }
-    }
-    Ok(connections)
-}
-
-/// List the connections of one project, skipping those whose password cannot be resolved.
-pub fn list_connections_for_project(project_path: &str) -> Result<Vec<(String, ConnectionConfig)>> {
-    let registry = load_for_current_dir()?;
-    Ok(registry
-        .projects
-        .get(project_path)
-        .map(|project| resolvable(project_path, project))
-        .unwrap_or_default())
-}
-
-fn resolvable(path: &str, project: &ProjectConfig) -> Vec<(String, ConnectionConfig)> {
-    let mut connections = Vec::new();
-    for (name, stored) in &project.connections {
-        if let Ok((config, _)) = stored.resolve() {
-            connections.push((name.clone(), config));
-        } else {
-            eprintln!("Warning: Could not resolve connection '{name}' for project '{path}'");
-        }
-    }
-    connections
-}
-
 /// List stored connections by name without resolving secrets. Callers must not output `password`.
 pub fn list_connections_raw(project_path: &str) -> Result<RawConnectionListing> {
-    let mut registry = load_for_current_dir()?;
-    let project = registry.projects.remove(project_path).unwrap_or_default();
+    let mut registry = load_merged(Path::new(project_path))?;
+    let project = registry.projects.remove(&project_key(project_path)).unwrap_or_default();
     Ok((project.connections.into_iter().collect(), project.default))
 }
 
@@ -143,7 +89,6 @@ mod tests {
             password_env: None,
             password_command: None,
             keychain_entry: None,
-            readonly: None,
         }
     }
 

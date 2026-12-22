@@ -174,10 +174,7 @@ fn save(
     config::save_connection_in_project(
         &project_path,
         Some(name.clone()),
-        connection.config,
-        connection.password_env,
-        connection.password_command,
-        connection.keychain_entry,
+        connection,
         location.into(),
     )?;
     let data = ConnectSaveResult {

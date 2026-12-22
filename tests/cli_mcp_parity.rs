@@ -605,6 +605,17 @@ fn connect_list_shows_references_but_no_password_or_command() {
 }
 
 #[test]
+fn connect_list_reads_the_config_of_the_given_project() {
+    let project = Project::new();
+    let listed = project.cli("connect", &json!({ "list": true }));
+    let Outcome::Data(data) = listed else { panic!("--list failed") };
+    let names: Vec<_> =
+        data["connections"].as_array().unwrap().iter().map(|c| &c["name"]).collect();
+    assert_eq!(names, ["app", "next"]);
+    assert_eq!(data["default"], "app");
+}
+
+#[test]
 fn help_and_version_stay_plain_text() {
     let project = Project::new();
     for args in [["--help"], ["--version"]] {

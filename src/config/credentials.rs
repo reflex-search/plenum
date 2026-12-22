@@ -5,26 +5,23 @@ use crate::engine::ConnectionConfig;
 use crate::error::{PlenumError, Result};
 
 impl StoredConnection {
-    /// Fill in the password from the configured source. Returns the config and the stored `readonly` flag.
-    pub fn resolve(&self) -> Result<(ConnectionConfig, bool)> {
+    /// Fill in the password from the configured source.
+    pub fn resolve(&self) -> Result<ConnectionConfig> {
         let mut config = self.config.clone();
 
         match (&self.password_env, &self.password_command, &self.keychain_entry) {
             (None, None, None) => {}
             (Some(var), None, None) => {
-                let password = std::env::var(var).map_err(|_| {
-                    PlenumError::config_error(format!(
-                        "Environment variable {var} not found for password"
-                    ))
+                let password = read_env(var).map_err(|error| {
+                    PlenumError::config_error(format!("No password: {}", error.message()))
                 })?;
                 config.password = Some(password);
             }
             (None, Some(command), None) => {
-                config.password = Some(run_password_command_pub(command)?);
+                config.password = Some(run_password_command(command)?);
             }
             (None, None, Some(entry)) => {
-                config.password =
-                    Some(lookup_keychain_password_pub(&entry.service, &entry.account)?);
+                config.password = Some(lookup_keychain_password(&entry.service, &entry.account)?);
             }
             _ => {
                 return Err(PlenumError::config_error(
@@ -34,12 +31,12 @@ impl StoredConnection {
             }
         }
 
-        Ok((config, self.readonly.unwrap_or(false)))
+        Ok(config)
     }
 }
 
 /// Run a command with `sh -c` and return its trimmed stdout. Failure or empty output is an error.
-pub fn run_password_command_pub(command: &str) -> Result<String> {
+pub fn run_password_command(command: &str) -> Result<String> {
     let output = std::process::Command::new("sh").arg("-c").arg(command).output().map_err(|e| {
         PlenumError::config_error(format!("Failed to execute password_command: {e}"))
     })?;
@@ -75,7 +72,7 @@ pub fn read_env(var: &str) -> Result<String> {
 
 /// Read a password from the OS keychain.
 #[cfg(not(test))]
-pub fn lookup_keychain_password_pub(service: &str, account: &str) -> Result<String> {
+pub fn lookup_keychain_password(service: &str, account: &str) -> Result<String> {
     let entry = keyring::Entry::new(service, account).map_err(|_| {
         PlenumError::config_error(format!(
             "Could not access keychain for service '{service}', account '{account}'"
@@ -87,7 +84,7 @@ pub fn lookup_keychain_password_pub(service: &str, account: &str) -> Result<Stri
 
 /// Read a password from the in-memory keychain of the current test thread.
 #[cfg(test)]
-pub fn lookup_keychain_password_pub(service: &str, account: &str) -> Result<String> {
+pub fn lookup_keychain_password(service: &str, account: &str) -> Result<String> {
     tests::MOCK_KEYCHAIN
         .with_borrow(|k| k.get(&(service.to_string(), account.to_string())).cloned())
         .ok_or_else(|| missing_keychain_password(service, account))
@@ -123,7 +120,6 @@ mod tests {
             password_env: None,
             password_command: None,
             keychain_entry: None,
-            readonly: None,
         }
     }
 
@@ -137,7 +133,7 @@ mod tests {
     }
 
     fn password(stored: &StoredConnection) -> Option<String> {
-        stored.resolve().unwrap().0.password
+        stored.resolve().unwrap().password
     }
 
     #[test]
@@ -173,24 +169,7 @@ mod tests {
             ..stored("inline")
         };
         let message = connection.resolve().unwrap_err().message();
-        assert!(message.contains("Environment variable NONEXISTENT_VAR not found"), "{message}");
-    }
-
-    #[test]
-    fn test_stored_connection_readonly_true() {
-        let connection = StoredConnection { readonly: Some(true), ..stored("pass") };
-        assert!(connection.resolve().unwrap().1);
-    }
-
-    #[test]
-    fn test_stored_connection_readonly_false() {
-        let connection = StoredConnection { readonly: Some(false), ..stored("pass") };
-        assert!(!connection.resolve().unwrap().1);
-    }
-
-    #[test]
-    fn test_stored_connection_readonly_defaults_to_false() {
-        assert!(!stored("pass").resolve().unwrap().1);
+        assert!(message.contains("NONEXISTENT_VAR is not set"), "{message}");
     }
 
     #[test]

@@ -191,8 +191,7 @@ impl Binding {
     /// # Errors
     /// `CONFIG_ERROR` when it does not exist.
     pub fn named(&self, name: &str) -> Result<ConnectionConfig> {
-        let (config, _) = config::resolve_connection_in_project(&self.project_path()?, Some(name))?;
-        Ok(config)
+        config::resolve_connection_in_project(&self.project_path()?, Some(name))
     }
 
     fn fallback(&self) -> Result<ConnectionConfig> {
@@ -205,9 +204,8 @@ impl Binding {
             }),
             Self::Project { name: Some(name), .. } => self.named(name),
             Self::Project { path, name: None } => {
-                config::resolve_connection_in_project(&self.project_path()?, None)
-                    .map(|(config, _)| config)
-                    .map_err(|error| match error {
+                config::resolve_connection_in_project(&self.project_path()?, None).map_err(
+                    |error| match error {
                         PlenumError::ConfigError(detail) if path.is_none() => {
                             PlenumError::config_error(format!(
                                 "{detail} The call selected no connection, so the current \
@@ -217,7 +215,8 @@ impl Binding {
                             ))
                         }
                         other => other,
-                    })
+                    },
+                )
             }
         }
     }
@@ -241,9 +240,9 @@ impl Credential {
         match self {
             Self::Password(password) => Ok(password.clone()),
             Self::Env(var) => config::read_env(var),
-            Self::Command(command) => config::run_password_command_pub(command),
+            Self::Command(command) => config::run_password_command(command),
             Self::Keychain { service, account } => {
-                config::lookup_keychain_password_pub(service, account)
+                config::lookup_keychain_password(service, account)
             }
         }
     }
@@ -429,7 +428,6 @@ impl From<ExplicitConnection> for StoredConnection {
             password_env: None,
             password_command: None,
             keychain_entry: None,
-            readonly: None,
         };
         match connection.credential {
             None => {}

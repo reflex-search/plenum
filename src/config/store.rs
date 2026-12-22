@@ -9,10 +9,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::config::types::{
-    ConfigLocation, ConnectionRegistry, KeychainEntry, ProjectConfig, StoredConnection,
-};
-use crate::engine::ConnectionConfig;
+use crate::config::types::{ConfigLocation, ConnectionRegistry, ProjectConfig, StoredConnection};
 use crate::error::{PlenumError, Result};
 
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -103,42 +100,17 @@ fn render(path: &Path, registry: &ConnectionRegistry) -> Result<String> {
     json.map_err(|e| PlenumError::config_error(format!("Could not serialize config: {e}")))
 }
 
-/// Save a connection. A local save goes to the config of the current directory.
-pub fn save_connection(
-    project_path: Option<String>,
-    name: Option<String>,
-    config: ConnectionConfig,
-    password_env: Option<String>,
-    password_command: Option<String>,
-    keychain_entry: Option<KeychainEntry>,
-    location: ConfigLocation,
-) -> Result<()> {
-    let current = get_current_project_path()?;
-    let config_path = match location {
-        ConfigLocation::Local => local_config_path_in(Path::new(&current)),
-        ConfigLocation::Global => global_config_path()?,
-    };
-    let connection =
-        StoredConnection { config, password_env, password_command, keychain_entry, readonly: None };
-    add_connection(&config_path, project_path.unwrap_or(current), name, connection, LOCK_WAIT)
-}
-
 /// Save a connection. A local save goes to the config of `project_path`, whatever the current directory.
 pub fn save_connection_in_project(
     project_path: &str,
     name: Option<String>,
-    config: ConnectionConfig,
-    password_env: Option<String>,
-    password_command: Option<String>,
-    keychain_entry: Option<KeychainEntry>,
+    connection: StoredConnection,
     location: ConfigLocation,
 ) -> Result<()> {
     let config_path = match location {
         ConfigLocation::Local => local_config_path_in(Path::new(project_path)),
         ConfigLocation::Global => global_config_path()?,
     };
-    let connection =
-        StoredConnection { config, password_env, password_command, keychain_entry, readonly: None };
     add_connection(&config_path, project_key(project_path), name, connection, LOCK_WAIT)
 }
 
@@ -334,7 +306,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::DatabaseType;
+    use crate::engine::{ConnectionConfig, DatabaseType};
 
     struct Scratch(PathBuf);
 
@@ -388,7 +360,6 @@ mod tests {
             password_env: None,
             password_command: None,
             keychain_entry: None,
-            readonly: None,
         }
     }
 
@@ -398,10 +369,7 @@ mod tests {
         save_connection_in_project(
             scratch.0.to_str().unwrap(),
             Some("prod".to_string()),
-            connection().config,
-            Some("DB_PASSWORD".to_string()),
-            None,
-            None,
+            StoredConnection { password_env: Some("DB_PASSWORD".to_string()), ..connection() },
             ConfigLocation::Local,
         )
         .unwrap();
@@ -454,10 +422,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_in_a_config_are_ignored() {
+    fn unknown_fields_and_the_old_readonly_flag_are_ignored() {
         let scratch = Scratch::new("unknown");
         let json = r#"{"future": 1, "connections": {"a": {"engine": "sqlite", "file": "a.db",
-            "future": true}}}"#;
+            "readonly": true, "future": true}}}"#;
         fs::write(scratch.local(), json).unwrap();
         assert_eq!(scratch.names(&scratch.local()), ["a"]);
     }

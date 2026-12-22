@@ -45,10 +45,6 @@ pub struct StoredConnection {
     /// Keychain entry that holds the password.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keychain_entry: Option<KeychainEntry>,
-
-    /// Kept for old config files. Plenum is read-only whatever this says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub readonly: Option<bool>,
 }
 
 /// Which config file to write.
@@ -76,7 +72,6 @@ mod tests {
             password_env: None,
             password_command: None,
             keychain_entry: None,
-            readonly: None,
         }
     }
 
@@ -115,18 +110,6 @@ mod tests {
                 "default": "test"
             }}})
         );
-    }
-
-    #[test]
-    fn test_readonly_serialization() {
-        let (json, parsed) = round_trip(&StoredConnection { readonly: Some(true), ..stored() });
-        assert!(json.contains("\"readonly\":true"), "{json}");
-        assert_eq!(parsed.readonly, Some(true));
-    }
-
-    #[test]
-    fn test_readonly_not_serialized_when_none() {
-        assert!(!round_trip(&stored()).0.contains("readonly"));
     }
 
     #[test]

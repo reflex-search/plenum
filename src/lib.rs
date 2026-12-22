@@ -13,9 +13,8 @@ pub mod output;
 
 pub use capability::ReadOnlySql;
 pub use config::{
-    list_connections, list_connections_for_project, list_connections_raw, resolve_connection,
-    resolve_connection_in_project, save_connection, save_connection_in_project, ConfigLocation,
-    ConnectionRegistry, KeychainEntry, StoredConnection,
+    list_connections_raw, resolve_connection_in_project, save_connection_in_project,
+    ConfigLocation, ConnectionRegistry, KeychainEntry, StoredConnection,
 };
 pub use engine::{
     apply_byte_budget, Capabilities, ColumnChange, ColumnInfo, ConnectionConfig, ConnectionInfo,
