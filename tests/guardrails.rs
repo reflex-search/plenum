@@ -169,7 +169,8 @@ fn layers_pass_downward_imports_and_test_code() {
 fn layers_see_through_crate_root_re_exports() {
     let lib = ("src/lib.rs", "pub use config::Store; pub use error::Result as Outcome;");
     assert_eq!(lines(rules::layers, &[lib, ("src/engine/mod.rs", "use crate::Store;")]), [1]);
-    assert!(lines(rules::layers, &[lib, ("src/engine/mod.rs", "use crate::Outcome;")]).is_empty());
+    let allowed = lines(rules::layers, &[lib, ("src/engine/mod.rs", "use crate::Outcome;")]);
+    assert_eq!(allowed, Vec::<usize>::new());
 }
 
 #[test]

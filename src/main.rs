@@ -69,7 +69,7 @@ async fn main() -> ExitCode {
     };
     if !matches!(command, Some(Command::Mcp { .. })) {
         std::panic::set_hook(Box::new(|panic| {
-            fail(
+            let _ = fail(
                 "",
                 "unknown",
                 ErrorInfo::new("INTERNAL_ERROR", format!("Internal error: {panic}")),

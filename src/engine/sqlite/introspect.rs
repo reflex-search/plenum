@@ -258,7 +258,7 @@ mod tests {
             panic!("Expected TableDetails result")
         };
 
-        assert!(!posts_table.foreign_keys.is_empty());
+        assert_eq!(posts_table.foreign_keys.len(), 1);
         let fk = &posts_table.foreign_keys[0];
         assert_eq!(fk.referenced_table, "users");
         assert_eq!(fk.columns, vec!["user_id"]);
