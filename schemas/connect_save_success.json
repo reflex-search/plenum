@@ -46,9 +46,15 @@
       "type": "object",
       "required": [
         "connection_name",
+        "credential_source",
         "engine",
+        "has_reference",
+        "location",
         "mcp_stanza",
         "message",
+        "name",
+        "project_path",
+        "saved",
         "saved_to"
       ],
       "properties": {
@@ -56,8 +62,20 @@
           "description": "Name the connection was saved under.",
           "type": "string"
         },
+        "credential_source": {
+          "description": "Where the password comes from: `password_env`, `password_command`, `keychain`, `password` (stored inline), or `none`.",
+          "type": "string"
+        },
         "engine": {
           "description": "Database engine of the saved connection (postgres, mysql, sqlite).",
+          "type": "string"
+        },
+        "has_reference": {
+          "description": "Whether the password is stored as a reference rather than inline.",
+          "type": "boolean"
+        },
+        "location": {
+          "description": "Same as `saved_to`.",
           "type": "string"
         },
         "mcp_stanza": {
@@ -71,6 +89,18 @@
         "message": {
           "description": "Human-readable confirmation message.",
           "type": "string"
+        },
+        "name": {
+          "description": "Same as `connection_name`.",
+          "type": "string"
+        },
+        "project_path": {
+          "description": "Project the connection was saved for.",
+          "type": "string"
+        },
+        "saved": {
+          "description": "Always true. With `location` and `name`, the spelling the MCP connect tool has used.",
+          "type": "boolean"
         },
         "saved_to": {
           "description": "Where the connection was persisted: `\"local\"` or `\"global\"`.",

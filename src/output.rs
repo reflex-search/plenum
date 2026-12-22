@@ -1,15 +1,7 @@
-//! JSON Output Envelope Types
-//!
-//! This module defines the structured JSON output format for all Plenum operations.
-//! All operations return either a `SuccessEnvelope` or an `ErrorEnvelope`.
-//!
-//! # Output Contract
-//! - Success: `{"ok": true, "engine": "...", "command": "...", "data": {...}, "meta": {...}}`
-//! - Error: `{"ok": false, "engine": "...", "command": "...", "error": {"code": "...", "message": "..."}, "meta": {...}}`
-//!
-//! Output is stable, versioned, and suitable for programmatic parsing by agents.
+//! The CLI's JSON output contract, and the only code that writes it to stdout.
 
 use std::collections::BTreeMap;
+use std::io::Write;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,6 +10,16 @@ use crate::error::PlenumError;
 
 /// The current output contract version. Bump this on any breaking change to the JSON envelope schema.
 pub const CONTRACT_VERSION: &str = "1";
+
+/// Write one envelope to stdout as a line of JSON.
+///
+/// # Errors
+/// When stdout cannot be written.
+pub fn emit(envelope: &impl Serialize) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(envelope)?;
+    line.push(b'\n');
+    std::io::stdout().lock().write_all(&line)
+}
 
 /// Success envelope for operation results
 ///
@@ -177,6 +179,25 @@ pub struct ConnectSaveResult {
 
     /// Ready-to-paste MCP server stanza for the saved connection.
     pub mcp_stanza: McpStanza,
+
+    /// Always true. With `location` and `name`, the spelling the MCP connect tool has used.
+    pub saved: bool,
+
+    /// Same as `saved_to`.
+    pub location: String,
+
+    /// Same as `connection_name`.
+    pub name: String,
+
+    /// Project the connection was saved for.
+    pub project_path: String,
+
+    /// Where the password comes from: `password_env`, `password_command`, `keychain`, `password`
+    /// (stored inline), or `none`.
+    pub credential_source: String,
+
+    /// Whether the password is stored as a reference rather than inline.
+    pub has_reference: bool,
 }
 
 /// Error information structure
@@ -342,7 +363,6 @@ mod tests {
 
         assert!(json.contains(r#""execution_ms":100"#));
         assert!(json.contains(r#""contract_version":"1""#));
-        // rows_returned should be omitted when None
         assert!(!json.contains("rows_returned"));
     }
 
@@ -377,8 +397,6 @@ mod tests {
     fn test_mcp_stanza_shape_reflects_project_path_and_name() {
         let stanza = McpStanza::for_saved_connection("/home/user/project1", "staging");
         let json = serde_json::to_value(&stanza).unwrap();
-
-        // Ready-to-paste block is keyed by `mcpServers` -> `plenum`.
         let server = &json["mcpServers"]["plenum"];
         assert_eq!(server["command"], "plenum");
         assert_eq!(
@@ -395,12 +413,10 @@ mod tests {
 
     #[test]
     fn test_mcp_stanza_encodes_only_path_and_name_no_secret() {
-        // The stanza must never carry a credential — only the connection reference.
         let stanza = McpStanza::for_saved_connection("/tmp/proj", "prod");
         let json = serde_json::to_string(&stanza).unwrap();
         assert!(!json.contains("password"));
         assert!(!json.contains("dsn"));
-        // Single server entry named "plenum".
         assert_eq!(stanza.mcp_servers.len(), 1);
         assert!(stanza.mcp_servers.contains_key("plenum"));
     }
@@ -413,6 +429,12 @@ mod tests {
             saved_to: "local".to_string(),
             message: "Connection 'staging' saved successfully".to_string(),
             mcp_stanza: McpStanza::for_saved_connection("/home/user/project1", "staging"),
+            saved: true,
+            location: "local".to_string(),
+            name: "staging".to_string(),
+            project_path: "/home/user/project1".to_string(),
+            credential_source: "keychain".to_string(),
+            has_reference: true,
         };
         let json = serde_json::to_value(&data).unwrap();
 
@@ -420,8 +442,6 @@ mod tests {
         assert_eq!(json["engine"], "postgres");
         assert_eq!(json["saved_to"], "local");
         assert_eq!(json["message"], "Connection 'staging' saved successfully");
-        // Nested stanza is carried through under the same `mcp_stanza` key the
-        // inline `serde_json::json!` builder used, keyed by `mcpServers` -> `plenum`.
         assert_eq!(json["mcp_stanza"]["mcpServers"]["plenum"]["command"], "plenum");
         assert!(!json.to_string().contains("password"));
     }

@@ -1,8 +1,4 @@
-//! Schema diff computation
-//!
-//! Computes a structural diff between two databases by calling existing `DatabaseEngine::introspect`
-//! operations on each connection independently. No engine-specific SQL is added here — all data
-//! comes from the standard suite of `IntrospectOperation` calls.
+//! Structural diff of two schemas, computed from ordinary introspection of each side.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +9,6 @@ use crate::engine::{
 };
 use crate::error::{PlenumError, Result};
 
-/// Gather all tables with full details visible to a connection.
 async fn gather_tables(
     config: &ConnectionConfig,
     database: Option<&str>,
@@ -47,7 +42,6 @@ async fn gather_tables(
     Ok(tables)
 }
 
-/// Gather all views with full details visible to a connection.
 async fn gather_views(
     config: &ConnectionConfig,
     database: Option<&str>,
@@ -79,14 +73,8 @@ async fn gather_views(
     Ok(views)
 }
 
-/// Compute the structural diff between two database schemas.
-///
-/// Both connections are opened, introspected, and closed independently (stateless).
-/// The diff is deterministic: all arrays are sorted alphabetically by name.
-///
-/// "added" means present in `target` but not `base`.
-/// "removed" means present in `base` but not `target`.
-pub async fn compute_schema_diff(
+/// "Added" means present in `target` but not `base`. Every array is sorted by name.
+pub(super) async fn compute_schema_diff(
     base: &ConnectionConfig,
     target: &ConnectionConfig,
     database: Option<&str>,
@@ -243,8 +231,8 @@ fn diff_primary_key(
         return None;
     }
     Some(PrimaryKeyChange {
-        from: base.map(<[std::string::String]>::to_vec),
-        to: target.map(<[std::string::String]>::to_vec),
+        from: base.map(<[String]>::to_vec),
+        to: target.map(<[String]>::to_vec),
     })
 }
 
