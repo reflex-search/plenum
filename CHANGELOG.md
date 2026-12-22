@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+---
+
+## [3.0.0] - 2026-12-22
+
 ### Security
 
 - **Statements hidden from the read-only check could write.** On MySQL, `--` without a following space and backslash-escaped quotes could hide a second statement that switched off the read-only session, and `INTO OUTFILE` could write server files. On PostgreSQL, escape strings, dollar quotes, nested comments and quoted function names could hide `lo_export`. The check now splits SQL by each engine's own rules and refuses text without one certain reading
