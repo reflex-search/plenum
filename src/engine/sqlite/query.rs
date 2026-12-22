@@ -12,22 +12,20 @@ pub(super) fn run(
     params: &[serde_json::Value],
     caps: &Capabilities,
 ) -> Result<QueryResult> {
-    let mut stmt = conn
-        .prepare(query)
-        .map_err(|e| PlenumError::query_failed(format!("Failed to prepare query: {e}")))?;
+    let mut stmt = conn.prepare(query).map_err(query_error("prepare query"))?;
     let columns: Vec<String> = stmt.column_names().iter().map(ToString::to_string).collect();
     let params = params.iter().map(values::from_json).collect::<Result<Vec<_>>>()?;
 
     if columns.is_empty() {
-        stmt.execute(params_from_iter(params)).map_err(|e| execute_error(&e))?;
+        stmt.execute(params_from_iter(params)).map_err(query_error("execute query"))?;
         return Ok(QueryResult { rows_affected: Some(conn.changes()), ..QueryResult::default() });
     }
 
-    let mut cursor = stmt.query(params_from_iter(params)).map_err(|e| execute_error(&e))?;
+    let mut cursor = stmt.query(params_from_iter(params)).map_err(query_error("execute query"))?;
     let mut to_skip = caps.offset.unwrap_or(0);
     let mut rows = Vec::new();
     let mut rows_truncated = false;
-    while let Some(row) = cursor.next().map_err(|e| fetch_error(&e))? {
+    while let Some(row) = cursor.next().map_err(query_error("fetch row"))? {
         if to_skip > 0 {
             to_skip -= 1;
             continue;
@@ -37,32 +35,20 @@ pub(super) fn run(
             break;
         }
         let values = (0..columns.len()).map(|idx| values::to_json(row, idx));
-        rows.push(values.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| fetch_error(&e))?);
+        rows.push(values.collect::<rusqlite::Result<Vec<_>>>().map_err(query_error("fetch row"))?);
     }
 
     Ok(QueryResult { columns, rows, rows_truncated, ..QueryResult::default() })
 }
 
-fn execute_error(e: &rusqlite::Error) -> PlenumError {
-    if is_interrupt(e) {
-        PlenumError::query_timeout("Query interrupted by SQLite server-side timeout")
-    } else {
-        PlenumError::query_failed(format!("Failed to execute query: {e}"))
+pub(super) fn query_error(action: &str) -> impl FnOnce(rusqlite::Error) -> PlenumError + '_ {
+    move |e| {
+        if e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) {
+            PlenumError::query_timeout("Query interrupted by SQLite server-side timeout")
+        } else {
+            PlenumError::query_failed(format!("Failed to {action}: {e}"))
+        }
     }
-}
-
-fn fetch_error(e: &rusqlite::Error) -> PlenumError {
-    if is_interrupt(e) {
-        PlenumError::query_timeout(
-            "Query interrupted by SQLite server-side timeout during row fetch",
-        )
-    } else {
-        PlenumError::query_failed(format!("Failed to fetch row: {e}"))
-    }
-}
-
-fn is_interrupt(e: &rusqlite::Error) -> bool {
-    e.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
 }
 
 #[cfg(test)]

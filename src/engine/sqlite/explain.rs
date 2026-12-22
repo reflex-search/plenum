@@ -3,18 +3,18 @@
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 
+use super::query::query_error;
 use super::sql;
 use crate::engine::ExplainPlanNode;
-use crate::error::{PlenumError, Result};
+use crate::error::Result;
 
 type ChildrenByParent = BTreeMap<i64, Vec<(i64, String)>>;
 
 const ROOT_ID: i64 = 0;
 
 pub(super) fn structured_plan(conn: &Connection, statement: &str) -> Result<ExplainPlanNode> {
-    let steps = read_steps(conn, &sql::explain_query_plan(statement)).map_err(|e| {
-        PlenumError::query_failed(format!("Failed to execute EXPLAIN QUERY PLAN: {e}"))
-    })?;
+    let steps = read_steps(conn, &sql::explain_query_plan(statement))
+        .map_err(query_error("execute EXPLAIN QUERY PLAN"))?;
     Ok(build_node("QUERY PLAN".to_string(), ROOT_ID, &steps))
 }
 

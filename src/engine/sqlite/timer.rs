@@ -6,21 +6,23 @@ use std::time::Duration;
 use super::driver_error;
 use crate::error::Result;
 
+/// How often an expired timer fires again, in case the connection was idle the time before.
+const REPEAT: Duration = Duration::from_millis(10);
+
 /// Dropping this cancels the timer and ends its thread.
 pub(super) struct Timer {
     _cancel: Sender<()>,
 }
 
 impl Timer {
-    pub(super) fn start(
-        timeout: Duration,
-        on_timeout: impl FnOnce() + Send + 'static,
-    ) -> Result<Self> {
+    pub(super) fn start(timeout: Duration, interrupt: impl Fn() + Send + 'static) -> Result<Self> {
         let (cancel, cancelled) = channel();
         std::thread::Builder::new()
             .spawn(move || {
-                if cancelled.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
-                    on_timeout();
+                let mut wait = timeout;
+                while cancelled.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                    interrupt();
+                    wait = REPEAT;
                 }
             })
             .map_err(driver_error("start the timeout thread"))?;
@@ -44,10 +46,14 @@ mod tests {
     }
 
     #[test]
-    fn timer_fires_after_the_timeout() {
+    fn a_timeout_that_hits_an_idle_connection_is_repeated_until_the_timer_drops() {
         let (fired, observed) = channel();
-        let _timer =
+        let timer =
             Timer::start(Duration::from_millis(1), move || fired.send(()).unwrap()).unwrap();
         assert_eq!(observed.recv_timeout(SOON), Ok(()));
+        assert_eq!(observed.recv_timeout(SOON), Ok(()));
+        drop(timer);
+        while let Ok(()) = observed.recv_timeout(SOON) {}
+        assert_eq!(observed.recv_timeout(SOON), Err(RecvTimeoutError::Disconnected));
     }
 }
