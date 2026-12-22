@@ -13,7 +13,7 @@ pub(super) fn run(
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     let mut stmt = conn.prepare(query).map_err(query_error("prepare query"))?;
-    let columns: Vec<String> = stmt.column_names().iter().map(ToString::to_string).collect();
+    let columns: Vec<String> = stmt.column_names().map(ToString::to_string).collect();
     let params = params.iter().map(values::from_json).collect::<Result<Vec<_>>>()?;
 
     if columns.is_empty() {

@@ -18,6 +18,7 @@ use plenum::capability::token::lex;
 use plenum::{DatabaseType, ReadOnlySql};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
+use rusqlite::fallible_iterator::FallibleIterator as _;
 use rusqlite::types::Value;
 use rusqlite::{Batch, Connection};
 use std::cell::Cell;

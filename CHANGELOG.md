@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Errors no longer repeat a DSN or a rejected value, which could contain a password
 - TLS options given with a DSN were ignored, and `ssl_ca` without `ssl_mode` meant no TLS. The first now applies, the second is an error
 - New global config files are readable only by their owner
+- SQLite is updated from 3.46.0 to 3.54.1, which fixes CVE-2026-119375: a crafted database file could make queries return stray process memory
 
 ### Breaking
 
