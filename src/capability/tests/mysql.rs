@@ -15,6 +15,7 @@ fn reads_are_accepted() {
             "SELECT 5--1",
             "SELECT 1 # note",
             "SELECT @@session.transaction_read_only, @row := @row + 1",
+            "SELECT /*Memo*/ /* !important */ 1 /*x!*/",
             "SELECT data->'$.a', 1 <=> NULL, N'x', _utf8mb4'x', x'41', 0x41, 1e5 FROM t",
             "SELECT LOAD_FILE('/tmp/x')",
         ],

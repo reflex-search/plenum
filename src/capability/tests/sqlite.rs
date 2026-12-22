@@ -199,6 +199,8 @@ fn functions_with_side_effects_are_rejected() {
         &[
             "SELECT load_extension('x')",
             "SELECT \"load_extension\"('x')",
+            "SELECT [load_extension]('x')",
+            "SELECT 'load_extension'('x')",
             "SELECT fts3_tokenizer('x', x'00')",
             "SELECT optimize(docs) FROM docs",
         ],

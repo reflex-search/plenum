@@ -147,6 +147,7 @@ fn escape_string_continued_on_the_next_line_does_not_hide_a_call() {
         Postgres,
         &[
             "SELECT E'a'\n'\\'', lo_export(4242,'/tmp/x')",
+            "SELECT E'a'\n'\\'/*', '\\', lo_export(4242, chr(120)) -- ' */",
             "SELECT E'a' -- note\n '\\'', lo_export(4242,'/tmp/x')",
         ],
     );

@@ -234,6 +234,36 @@ fn text_that_cannot_be_read_with_certainty_is_rejected() {
 }
 
 #[test]
+fn a_line_comment_ends_only_at_a_certain_line_break() {
+    for engine in ENGINES {
+        assert_accepted(engine, &["SELECT 1 -- note\r\nFROM t", "SELECT 1 -- note\nFROM t"]);
+        assert_rejected(engine, &["SELECT 1 -- note\rFROM t"]);
+    }
+}
+
+#[test]
+fn text_after_a_word_that_starts_with_e_is_not_a_continued_escape_string() {
+    for engine in ENGINES {
+        assert_accepted(engine, &["SELECT CASE WHEN a THEN 'x' ELSE 'y' END FROM t"]);
+    }
+}
+
+#[test]
+fn dots_and_digits_in_names_and_numbers_are_accepted() {
+    for engine in ENGINES {
+        assert_accepted(engine, &["SELECT t1.id, a1 + .5, 1.5 FROM t1"]);
+    }
+}
+
+#[test]
+fn a_savepoint_needs_a_name() {
+    for engine in ENGINES {
+        assert_accepted(engine, &["SAVEPOINT a", "RELEASE SAVEPOINT a"]);
+        assert_rejected(engine, &["SAVEPOINT 5", "SAVEPOINT (", "RELEASE SAVEPOINT 'a' 'b'"]);
+    }
+}
+
+#[test]
 fn malformed_numbers_are_rejected_unless_the_engine_reads_them_as_names() {
     let numbers = ["SELECT 1_ FROM t", "SELECT 0x FROM t", "SELECT 0x1Fz FROM t"];
     for engine in [DatabaseType::Postgres, DatabaseType::SQLite, DatabaseType::DuckDB] {
