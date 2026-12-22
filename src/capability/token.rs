@@ -212,8 +212,8 @@ pub(super) fn next_token(bytes: &[u8], dialect: &Dialect) -> Result<(Kind, usize
         if first != b'[' {
             return quoted(bytes, 0, false, Kind::QuotedName);
         }
-        let close = skip(bytes, 0, |byte| byte != b']');
-        return if close < bytes.len() { Ok((Kind::QuotedName, close + 1)) } else { Err(UNCLOSED) };
+        let close = bytes.iter().position(|&byte| byte == b']').ok_or(UNCLOSED)?;
+        return Ok((Kind::QuotedName, close + 1));
     }
     if first.is_ascii_digit() || first == b'.' && second.is_ascii_digit() {
         return number(bytes, dialect.digit_led_names);
@@ -248,8 +248,8 @@ fn block_comment(bytes: &[u8], comments: Comments) -> Result<(Kind, usize), &'st
         return Err("comment that the server may execute");
     }
     let mut index = 2;
-    while index < bytes.len() {
-        match (at(bytes, index), at(bytes, index + 1)) {
+    while let Some(&byte) = bytes.get(index) {
+        match (byte, at(bytes, index + 1)) {
             (b'*', b'/') => return Ok((Kind::Comment, index + 2)),
             (b'/', b'*') => return Err("nested comment"),
             _ => index += 1,
@@ -267,8 +267,7 @@ fn quoted(
 ) -> Result<(Kind, usize), &'static str> {
     let quote = at(bytes, open);
     let mut index = open + 1;
-    while index < bytes.len() {
-        let byte = at(bytes, index);
+    while let Some(&byte) = bytes.get(index) {
         if byte == b'\\' && backslash {
             index += 2;
         } else if byte != quote {

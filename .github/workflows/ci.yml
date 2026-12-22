@@ -199,15 +199,19 @@ jobs:
           path: target
           key: ${{ runner.os }}-mutants-cargo-build-${{ hashFiles('**/Cargo.toml') }}
 
-      # Scope, features and skipped tests are in .cargo/mutants.toml.
+      # Scope, features and skipped tests are in .cargo/mutants.toml. A mutant that loops for ever
+      # is noticed too, so exit code 3 (timeouts only) passes, and the memory limit stops it early.
       - name: Mutate the lines this pull request changes
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
           git diff "origin/$BASE_REF...HEAD" > "$RUNNER_TEMP/pr.diff"
-          cargo mutants --in-place --in-diff "$RUNNER_TEMP/pr.diff" --shard ${{ matrix.shard }}
+          ulimit -v 12000000
+          cargo mutants --in-place --in-diff "$RUNNER_TEMP/pr.diff" --shard ${{ matrix.shard }} || [ $? -eq 3 ]
 
       - name: Mutate all guarded modules
         if: github.event_name == 'workflow_dispatch'
-        run: cargo mutants --in-place --shard ${{ matrix.shard }}
+        run: |
+          ulimit -v 12000000
+          cargo mutants --in-place --shard ${{ matrix.shard }} || [ $? -eq 3 ]
