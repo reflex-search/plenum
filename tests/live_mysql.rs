@@ -1,4 +1,4 @@
-//! Live `MySQL` integration tests (REF-274 / REF-276).
+//! Live `MySQL` integration tests.
 //!
 //! Every test in this file drives the compiled `plenum` binary end-to-end
 //! against a real `MySQL` server, so the CLI + JSON contract is what's under
@@ -270,10 +270,6 @@ fn find_column<'a>(envelope: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("column {name:?} missing from table details: {envelope}"))
 }
 
-// ============================================================================
-// connect
-// ============================================================================
-
 /// Valid credentials via explicit flags: `connect --test` succeeds and
 /// surfaces server metadata — including the `MySQL` server version, asserted
 /// against the version this DSN var is bound to.
@@ -306,7 +302,6 @@ fn connect_test_reports_server_version(dsn_var: &str, tag: &str) {
         Some(parts.database.as_str()),
         "unexpected connected_database: {envelope}"
     );
-    // MySQL reports the authenticated account as `user@host` (CURRENT_USER()).
     let user =
         envelope.pointer("/data/user").and_then(Value::as_str).expect("connect data carries user");
     assert!(
@@ -438,10 +433,6 @@ mysql_matrix!(
     mysql84_connect_password_command_source,
     connect_password_command_source
 );
-
-// ============================================================================
-// introspect
-// ============================================================================
 
 /// `--list-tables` returns the seeded base tables (and not the view) with the
 /// stable `table_list` result shape.
@@ -733,11 +724,8 @@ mysql_matrix!(
     introspect_list_databases
 );
 
-// ============================================================================
-// query — allowed statements
-// ============================================================================
-
-/// Plain SELECT over seeded data: exact rows, exact order, exact meta.
+/// Plain SELECT over seeded data: exact rows, exact order, exact meta. The
+/// text protocol returns every value as a JSON string.
 fn query_select_returns_exact_rows(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
@@ -748,8 +736,6 @@ fn query_select_returns_exact_rows(dsn_var: &str, tag: &str) {
         Some(&serde_json::json!(["id", "name", "email"])),
         "columns: {envelope}"
     );
-    // MySQL text-protocol results serialize every value as a JSON string —
-    // this locks in the current (deterministic) output contract.
     assert_eq!(
         envelope.pointer("/data/rows"),
         Some(&serde_json::json!([
@@ -823,10 +809,6 @@ mysql_matrix!(
     query_transaction_control_allowed
 );
 
-// ============================================================================
-// query — denied statements (capability enforcement BEFORE execution)
-// ============================================================================
-
 /// Every write/DDL statement is rejected with `CAPABILITY_VIOLATION` (the
 /// capability layer, not the server — a server rejection would surface as
 /// `QUERY_FAILED`), and a follow-up read proves the database is unchanged.
@@ -834,7 +816,6 @@ fn query_denied_writes_leave_state_unchanged(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
 
-    // (denied statement, probe SQL, probe assertion)
     struct DeniedCase {
         sql: &'static str,
         probe: &'static str,
@@ -908,10 +889,6 @@ mysql_matrix!(
     mysql84_query_denied_writes_leave_state_unchanged,
     query_denied_writes_leave_state_unchanged
 );
-
-// ============================================================================
-// query — side effects inside accepted statements
-// ============================================================================
 
 /// A statement the classifier accepts as read-only, and a scalar check that
 /// returns `1` while the database is unchanged.
@@ -1219,10 +1196,6 @@ mysql_matrix!(
     query_binds_large_unsigned_parameter_exactly
 );
 
-// ============================================================================
-// safety constraints
-// ============================================================================
-
 /// `--max-rows` truncates the 1,500-row table and reports it in meta; a cap
 /// larger than the table returns everything untruncated.
 fn safety_max_rows_truncation(dsn_var: &str, tag: &str) {
@@ -1253,8 +1226,6 @@ fn safety_max_rows_truncation(dsn_var: &str, tag: &str) {
         Some(&Value::Bool(true)),
         "rows_truncated must be reported: {envelope}"
     );
-    // truncated_by is only emitted for byte-budget truncation; row-count
-    // truncation is signalled via has_more + next_offset instead.
     assert_eq!(
         envelope.pointer("/meta/truncated_by"),
         None,
@@ -1274,7 +1245,6 @@ fn safety_max_rows_truncation(dsn_var: &str, tag: &str) {
     assert_eq!(rows.len(), 100, "row payload must honor the cap: got {}", rows.len());
     assert_eq!(rows[0], serde_json::json!(["1", "row-0001"]), "deterministic first row");
 
-    // Cap above table size: everything comes back, nothing is truncated.
     let (code, stdout) = run_plenum(
         &home,
         &[
@@ -1309,7 +1279,7 @@ mysql_matrix!(
 );
 
 /// `--timeout-ms` exceeded via `SLEEP()`: structured `QUERY_TIMEOUT` error that
-/// names the configured budget (locks in the REF-258 timeout-as-error fix).
+/// names the configured budget.
 /// No wall-clock assertions — only the structured outcome is checked.
 fn safety_timeout_structured_error(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
@@ -1333,10 +1303,6 @@ mysql_matrix!(
     mysql84_safety_timeout_structured_error,
     safety_timeout_structured_error
 );
-
-// ============================================================================
-// envelope contract
-// ============================================================================
 
 /// Identical inputs produce byte-identical envelopes once `execution_ms` is
 /// redacted, on both the success and error paths, and stdout carries exactly
@@ -1371,10 +1337,6 @@ fn envelope_determinism(dsn_var: &str, tag: &str) {
     let _ = std::fs::remove_dir_all(&home);
 }
 mysql_matrix!(mysql80_envelope_determinism, mysql84_envelope_determinism, envelope_determinism);
-
-// ============================================================================
-// cross-version matrix
-// ============================================================================
 
 /// `MySQL` 8.0 and 8.4 must behave identically for a canonical slice of the
 /// surface (introspection details, query rows, capability rejection, and
@@ -1417,10 +1379,6 @@ fn mysql_80_and_84_behave_identically() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-// ============================================================================
-// smoke (connect → introspect → select round-trip)
-// ============================================================================
-
 /// Smoke: connect → introspect → SELECT round-trips through the CLI with
 /// valid JSON envelopes on every step.
 fn smoke_connect_introspect_select(dsn_var: &str, tag: &str) {
@@ -1428,12 +1386,10 @@ fn smoke_connect_introspect_select(dsn_var: &str, tag: &str) {
     let parts = parse_dsn(&dsn);
     let home = scratch_home(tag);
 
-    // 1. connect --test: liveness + server metadata, nothing saved.
     let (code, stdout) = run_plenum(&home, &connect_test_args(&parts));
     assert_eq!(code, 0, "connect --test failed, stdout={stdout}");
     assert_envelope(&stdout, true, "connect");
 
-    // 2. introspect --list-tables: seeded tables must be visible.
     let (code, stdout) = run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-tables"]);
     assert_eq!(code, 0, "introspect failed, stdout={stdout}");
     let envelope = assert_envelope(&stdout, true, "introspect");
@@ -1446,7 +1402,6 @@ fn smoke_connect_introspect_select(dsn_var: &str, tag: &str) {
         );
     }
 
-    // 3. SELECT against seeded data.
     let envelope = query_ok(&home, &dsn, "SELECT id, name FROM customers ORDER BY id");
     assert_eq!(
         envelope.pointer("/meta/rows_returned").and_then(Value::as_u64),
