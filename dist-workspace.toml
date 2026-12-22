@@ -19,3 +19,7 @@ allow-dirty = ["ci"]
 npm-package = "plenum"
 # Jobs to run for publishing
 publish-jobs = ["npm"]
+
+# GitHub removed the macos-14 runner that dist 0.30.3 uses by default
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
