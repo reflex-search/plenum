@@ -66,3 +66,15 @@ fn choice_schema(values: &[&str]) -> Schema {
     }
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_time_is_in_milliseconds() {
+        let start = Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!((20..20_000).contains(&elapsed_ms(start)));
+    }
+}

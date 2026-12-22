@@ -302,6 +302,7 @@ fn diff_against_resolves_in_the_bound_project() {
     let project = Project::new();
     let data = project.both_data("introspect", &json!({ "diff_against": "next" }));
     assert_eq!(data["diff"]["tables_added"], json!(["orders"]));
+    assert_eq!(data["diff"]["views_removed"], json!(["emails"]));
     let other = text(&project.dir("project"));
     let request = json!({ "diff_against": "next", "diff_against_project_path": other });
     assert_eq!(project.both_data("introspect", &request), data);
@@ -313,6 +314,31 @@ fn connect_tests_a_saved_connection_on_both_surfaces() {
     let cli = project.cli("connect", &json!({ "test": true, "connection": "next" }));
     assert_eq!(cli, project.mcp("connect", &json!({ "connection": "next" })));
     assert!(matches!(cli, Outcome::Data(_)), "{cli:?}");
+    let missing = Outcome::Code("CONFIG_ERROR".to_string());
+    assert_eq!(project.cli("connect", &json!({ "test": true, "connection": "gone" })), missing);
+    assert_eq!(project.mcp("connect", &json!({ "connection": "gone" })), missing);
+}
+
+#[test]
+fn a_missing_keychain_entry_is_an_error_and_never_an_empty_password() {
+    let project = Project::new();
+    let request = json!({
+        "engine": "postgres", "host": "127.0.0.1", "port": 1, "user": "u", "database": "d",
+        "keychain_service": "plenum-test-no-such-service", "keychain_account": "none",
+        "sql": "SELECT 1"
+    });
+    project.both_fail("query", &request, "CONFIG_ERROR");
+}
+
+#[test]
+fn advice_to_bind_a_project_is_given_only_when_none_is_bound() {
+    let project = Project::new();
+    let empty = text(&project.dir("elsewhere"));
+    let request = json!({ "name": "query", "arguments": { "sql": "SELECT 1" } });
+    let bound = project.mcp_response(&["--project-path", &empty], "tools/call", &request);
+    let unbound = project.mcp_response(&[], "tools/call", &request);
+    assert!(!bound.to_string().contains("--project-path"), "{bound}");
+    assert!(unbound.to_string().contains("--project-path"), "{unbound}");
 }
 
 #[test]
@@ -625,6 +651,9 @@ fn connect_list_reads_the_config_of_the_given_project() {
         data["connections"].as_array().unwrap().iter().map(|c| &c["name"]).collect();
     assert_eq!(names, ["app", "next"]);
     assert_eq!(data["default"], "app");
+    for combined in [json!({ "list": true, "test": true }), json!({ "list": true, "name": "x" })] {
+        assert_eq!(project.cli("connect", &combined), Outcome::Code("INVALID_INPUT".to_string()));
+    }
 }
 
 #[test]
@@ -710,6 +739,10 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
         let name = tool["name"].as_str().expect("tool name");
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], json!("object"));
+        assert_eq!(
+            schema["properties"]["engine"]["enum"],
+            json!(["postgres", "mysql", "sqlite", "duckdb"])
+        );
         let required = if name == "query" { json!(["sql"]) } else { Value::Null };
         assert_eq!(schema["required"], required, "{name}");
         for property in explicit.split_whitespace().chain(expected[name].split_whitespace()) {

@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use crate::engine::{
-    ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, ForeignKeyInfo, IndexInfo,
-    IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableFields,
-    TableInfo, ViewDiff, ViewInfo,
+    ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, IntrospectOperation,
+    IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableFields, TableInfo, ViewDiff,
+    ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -155,9 +155,10 @@ fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
         diff_columns(&base.columns, &target.columns);
     let primary_key_changed =
         diff_primary_key(base.primary_key.as_deref(), target.primary_key.as_deref());
-    let (indexes_added, indexes_removed) = diff_indexes(&base.indexes, &target.indexes);
+    let (indexes_added, indexes_removed) =
+        added_and_removed(&base.indexes, &target.indexes, |index| &index.name);
     let (foreign_keys_added, foreign_keys_removed) =
-        diff_foreign_keys(&base.foreign_keys, &target.foreign_keys);
+        added_and_removed(&base.foreign_keys, &target.foreign_keys, |key| &key.name);
 
     TableDiff {
         name: base.name.clone(),
@@ -236,54 +237,19 @@ fn diff_primary_key(
     })
 }
 
-fn diff_indexes(base: &[IndexInfo], target: &[IndexInfo]) -> (Vec<IndexInfo>, Vec<IndexInfo>) {
-    let base_map: BTreeMap<&str, &IndexInfo> = base.iter().map(|i| (i.name.as_str(), i)).collect();
-    let target_map: BTreeMap<&str, &IndexInfo> =
-        target.iter().map(|i| (i.name.as_str(), i)).collect();
-
-    let mut added: Vec<IndexInfo> = target_map
-        .values()
-        .filter(|i| !base_map.contains_key(i.name.as_str()))
-        .map(|i| (*i).clone())
-        .collect();
-
-    let mut removed: Vec<IndexInfo> = base_map
-        .values()
-        .filter(|i| !target_map.contains_key(i.name.as_str()))
-        .map(|i| (*i).clone())
-        .collect();
-
-    added.sort_by(|a, b| a.name.cmp(&b.name));
-    removed.sort_by(|a, b| a.name.cmp(&b.name));
-
-    (added, removed)
-}
-
-fn diff_foreign_keys(
-    base: &[ForeignKeyInfo],
-    target: &[ForeignKeyInfo],
-) -> (Vec<ForeignKeyInfo>, Vec<ForeignKeyInfo>) {
-    let base_map: BTreeMap<&str, &ForeignKeyInfo> =
-        base.iter().map(|f| (f.name.as_str(), f)).collect();
-    let target_map: BTreeMap<&str, &ForeignKeyInfo> =
-        target.iter().map(|f| (f.name.as_str(), f)).collect();
-
-    let mut added: Vec<ForeignKeyInfo> = target_map
-        .values()
-        .filter(|f| !base_map.contains_key(f.name.as_str()))
-        .map(|f| (*f).clone())
-        .collect();
-
-    let mut removed: Vec<ForeignKeyInfo> = base_map
-        .values()
-        .filter(|f| !target_map.contains_key(f.name.as_str()))
-        .map(|f| (*f).clone())
-        .collect();
-
-    added.sort_by(|a, b| a.name.cmp(&b.name));
-    removed.sort_by(|a, b| a.name.cmp(&b.name));
-
-    (added, removed)
+/// Items that only `target` has, and items that only `base` has. A changed item is in both.
+fn added_and_removed<T: Clone + PartialEq>(
+    base: &[T],
+    target: &[T],
+    name: fn(&T) -> &str,
+) -> (Vec<T>, Vec<T>) {
+    let missing_from = |other: &[T], items: &[T]| {
+        let mut missing: Vec<T> =
+            items.iter().filter(|item| !other.contains(item)).cloned().collect();
+        missing.sort_by(|a, b| name(a).cmp(name(b)));
+        missing
+    };
+    (missing_from(base, target), missing_from(target, base))
 }
 
 fn diff_views(base: &[ViewInfo], target: &[ViewInfo]) -> (Vec<String>, Vec<String>, Vec<ViewDiff>) {
@@ -589,5 +555,80 @@ mod tests {
         assert!(json.contains("\"views_added\":[]"));
         assert!(json.contains("\"views_removed\":[]"));
         assert!(json.contains("\"views_changed\":[]"));
+    }
+
+    fn index(columns: &[&str], unique: bool) -> IndexInfo {
+        let columns = columns.iter().map(ToString::to_string).collect();
+        IndexInfo { name: "i".to_string(), columns, unique }
+    }
+
+    fn foreign_key(referenced_table: &str) -> ForeignKeyInfo {
+        ForeignKeyInfo {
+            name: "f".to_string(),
+            columns: vec!["a".to_string()],
+            referenced_table: referenced_table.to_string(),
+            referenced_columns: vec!["id".to_string()],
+        }
+    }
+
+    #[test]
+    fn every_single_difference_marks_a_table_as_changed() {
+        let base = TableInfo {
+            primary_key: Some(vec!["a".to_string()]),
+            foreign_keys: vec![foreign_key("x")],
+            indexes: vec![index(&["a"], false)],
+            ..make_table("t", vec![make_col("a", "int", false)])
+        };
+        let column = |change: fn(&mut ColumnInfo)| {
+            let mut columns = base.columns.clone();
+            columns.iter_mut().for_each(change);
+            TableInfo { columns, ..base.clone() }
+        };
+        let other_columns = vec![make_col("a", "int", false), make_col("b", "int", false)];
+        for target in [
+            TableInfo { columns: other_columns, ..base.clone() },
+            TableInfo { columns: vec![], ..base.clone() },
+            column(|a| a.data_type = "text".to_string()),
+            column(|a| a.nullable = true),
+            column(|a| a.default = Some("0".to_string())),
+            column(|a| a.comment = Some("note".to_string())),
+            TableInfo { primary_key: None, ..base.clone() },
+            TableInfo { indexes: vec![], ..base.clone() },
+            TableInfo { indexes: vec![index(&["b"], false)], ..base.clone() },
+            TableInfo { indexes: vec![index(&["a"], true)], ..base.clone() },
+            TableInfo { foreign_keys: vec![], ..base.clone() },
+            TableInfo { foreign_keys: vec![foreign_key("y")], ..base.clone() },
+        ] {
+            for (from, to) in [(&base, &target), (&target, &base)] {
+                let (_, _, changed) =
+                    diff_tables(std::slice::from_ref(from), std::slice::from_ref(to));
+                assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_redefined_index_is_both_removed_and_added() {
+        let table = |index| TableInfo { indexes: vec![index], ..make_table("t", vec![]) };
+        let diff =
+            diff_single_table(&table(index(&["a"], false)), &table(index(&["a", "b"], false)));
+        assert_eq!(diff.indexes_removed, [index(&["a"], false)]);
+        assert_eq!(diff.indexes_added, [index(&["a", "b"], false)]);
+    }
+
+    #[test]
+    fn every_single_difference_marks_a_view_as_changed() {
+        let a = make_col("a", "int", false);
+        let base = make_view("v", Some("SELECT 1"), vec![a.clone()]);
+        for target in [
+            make_view("v", Some("SELECT 2"), vec![a.clone()]),
+            make_view("v", Some("SELECT 1"), vec![a.clone(), make_col("b", "int", false)]),
+            make_view("v", Some("SELECT 1"), vec![]),
+            make_view("v", Some("SELECT 1"), vec![make_col("a", "text", false)]),
+        ] {
+            let (_, _, changed) =
+                diff_views(std::slice::from_ref(&base), std::slice::from_ref(&target));
+            assert_eq!(changed.len(), 1, "{target:?}");
+        }
     }
 }

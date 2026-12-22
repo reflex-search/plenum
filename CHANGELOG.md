@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A SQLite or DuckDB timeout that expired before the query started was lost, so the query ran without a limit
 - MCP `introspect` with `diff_against` looked in the server's working directory instead of the bound project
 - `connect --list --project-path X` did not list the connections in X's own config
+- `--diff-against` reports an index or foreign key that kept its name but changed. It is in both the removed and the added list
+- Non-ASCII characters in a DSN, percent-encoded or not, are no longer garbled
 - SQLite: names with quotes or reserved words, tables such as `sqlite3data`, unnamed foreign key targets and composite primary keys are reported correctly
 - "Available connections" and saved config files now have a stable order
 - PostgreSQL: parameters bind to every numeric type, text, dates, JSON and enums, structured `EXPLAIN` works, and errors include the server's message

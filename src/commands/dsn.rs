@@ -56,16 +56,16 @@ fn parse_network_authority(rest: &str, default_port: u16) -> std::result::Result
         );
     };
     let (user, password) = if let Some(colon_pos) = userinfo.find(':') {
-        (percent_decode(&userinfo[..colon_pos]), percent_decode(&userinfo[colon_pos + 1..]))
+        (percent_decode(&userinfo[..colon_pos])?, percent_decode(&userinfo[colon_pos + 1..])?)
     } else {
-        (percent_decode(userinfo), String::new())
+        (percent_decode(userinfo)?, String::new())
     };
 
     if user.is_empty() {
         return Err("missing username".to_string());
     }
     let (host_and_port, database) = if let Some(slash_pos) = hostinfo.find('/') {
-        (&hostinfo[..slash_pos], percent_decode(&hostinfo[slash_pos + 1..]))
+        (&hostinfo[..slash_pos], percent_decode(&hostinfo[slash_pos + 1..])?)
     } else {
         return Err("missing database name — add /database to the URL".to_string());
     };
@@ -104,23 +104,22 @@ fn parse_host_port(s: &str, default_port: u16) -> std::result::Result<(String, u
     }
 }
 
-/// Minimal percent-decoding for %XX sequences in URL components.
-fn percent_decode(s: &str) -> String {
-    let mut result = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                result.push(char::from(hi * 16 + lo));
-                i += 3;
-                continue;
+/// Decode `%XX`. A percent sign that starts no such sequence stands for itself.
+fn percent_decode(s: &str) -> std::result::Result<String, String> {
+    let mut decoded = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let escape = match rest {
+            [b'%', high, low, after @ ..] => {
+                hex_val(*high).zip(hex_val(*low)).map(|(high, low)| (high * 16 + low, after))
             }
-        }
-        result.push(char::from(bytes[i]));
-        i += 1;
+            _ => None,
+        };
+        let (byte, after) = escape.unwrap_or((*first, tail));
+        decoded.push(byte);
+        rest = after;
     }
-    result
+    String::from_utf8(decoded).map_err(|_| "percent-encoded text is not UTF-8".to_string())
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -319,5 +318,37 @@ mod tests {
     fn no_scheme_fails() {
         let err = parse_dsn("localhost:5432/mydb").unwrap_err();
         assert!(err.message().contains("Unrecognized DSN scheme"));
+    }
+
+    fn password_of(dsn: &str) -> Option<String> {
+        parse_dsn(dsn).unwrap().password
+    }
+
+    #[test]
+    fn percent_encoding_is_decoded_as_utf8_in_either_case() {
+        for (written, meant) in [
+            ("p%C3%A9ss", "p\u{e9}ss"),
+            ("p%c3%a9ss", "p\u{e9}ss"),
+            ("p\u{e9}ss", "p\u{e9}ss"),
+            ("%6A%4f%2F", "jO/"),
+            ("a%4", "a%4"),
+            ("%zz%", "%zz%"),
+        ] {
+            let password = password_of(&format!("postgres://u:{written}@h/d"));
+            assert_eq!(password.as_deref(), Some(meant), "{written}");
+        }
+    }
+
+    #[test]
+    fn percent_encoding_that_is_not_utf8_is_refused_without_repeating_it() {
+        let message = parse_dsn("postgres://u:secret%FF@h/d").unwrap_err().message();
+        assert!(message.contains("UTF-8") && !message.contains("secret"), "{message}");
+    }
+
+    #[test]
+    fn an_ipv6_host_keeps_its_port() {
+        let config = parse_dsn("postgres://u:p@[::1]:6543/d").unwrap();
+        assert_eq!((config.host.as_deref(), config.port), (Some("::1"), Some(6543)));
+        assert_eq!(parse_dsn("postgres://u:p@[::1]/d").unwrap().port, Some(5432));
     }
 }

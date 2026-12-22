@@ -63,7 +63,7 @@ pub struct ColumnInfo {
 }
 
 /// Foreign key information
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ForeignKeyInfo {
     /// Foreign key constraint name
     pub name: String,
@@ -79,7 +79,7 @@ pub struct ForeignKeyInfo {
 }
 
 /// Index information
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexInfo {
     /// Index name
     pub name: String,

@@ -215,10 +215,7 @@ impl Drop for ConfigLock {
 /// Call only while holding the lock: every writer uses the same temporary name.
 fn replace_file(target: &Path, contents: &str, private: bool) -> io::Result<()> {
     let temp = with_suffix(target, ".tmp");
-    match fs::remove_file(&temp) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    let _ = fs::remove_file(&temp);
     let written =
         write_temp(&temp, target, contents, private).and_then(|()| fs::rename(&temp, target));
     if written.is_err() {
@@ -285,9 +282,12 @@ mod platform {
     }
 }
 
+#[cfg(not(unix))]
+use not_unix as platform;
+
 /// The standard library cannot identify an open file here, so the lock file stays in place.
 #[cfg(not(unix))]
-mod platform {
+mod not_unix {
     use std::fs::{File, Metadata, OpenOptions};
     use std::io;
     use std::path::Path;
@@ -518,5 +518,42 @@ mod tests {
         let error = scratch.save(&scratch.local(), "a").unwrap_err();
         assert_eq!(error.error_code(), "CONFIG_ERROR");
         assert!(scratch.local().is_symlink());
+    }
+
+    /// Root may use any group, everyone else only the groups they are in.
+    #[cfg(unix)]
+    #[test]
+    fn a_save_keeps_the_group_of_the_config() {
+        use std::os::unix::fs::{chown, MetadataExt};
+        let scratch = Scratch::new("group");
+        scratch.save(&scratch.local(), "first").unwrap();
+        let created = fs::metadata(scratch.local()).unwrap();
+        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let mine = status.lines().find_map(|line| line.strip_prefix("Groups:")).unwrap_or("");
+        let mine = mine.split_whitespace().filter_map(|gid| gid.parse().ok());
+        let other = if created.uid() == 0 {
+            Some(4321)
+        } else {
+            mine.into_iter().find(|gid| *gid != created.gid())
+        };
+        let Some(other) = other else { return };
+        chown(scratch.local(), None, Some(other)).unwrap();
+        scratch.save(&scratch.local(), "second").unwrap();
+        assert_eq!(fs::metadata(scratch.local()).unwrap().gid(), other);
+    }
+
+    /// Root may write to any file, so this proves something only for other users.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_made_read_only_is_not_replaced() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let scratch = Scratch::new("read-only");
+        scratch.save(&scratch.local(), "first").unwrap();
+        if fs::metadata(scratch.local()).unwrap().uid() == 0 {
+            return;
+        }
+        fs::set_permissions(scratch.local(), fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(scratch.save(&scratch.local(), "second").is_err());
+        assert_eq!(scratch.names(&scratch.local()), ["first"]);
     }
 }

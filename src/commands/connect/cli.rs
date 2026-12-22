@@ -122,7 +122,7 @@ fn wizard(name: Option<String>) -> Result<Answers> {
     let engines =
         [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite, DatabaseType::DuckDB];
     let engine = engines[select("Select database engine", &engines)?];
-    let mut fields = ConnectionFields { engine: Some(engine), ..ConnectionFields::default() };
+    let mut fields = ConnectionFields::default();
     match engine {
         DatabaseType::Postgres | DatabaseType::MySQL => {
             let default_port = if engine == DatabaseType::Postgres { 5432 } else { 3306 };
@@ -136,6 +136,7 @@ fn wizard(name: Option<String>) -> Result<Answers> {
             fields.file = Some(PathBuf::from(text::<String>(input("Database file path"))?));
         }
     }
+    fields.engine = Some(engine);
     let connection = ExplicitConnection::new(fields)?;
     let name = name.unwrap_or_else(|| "default".to_string());
     let name = text(input("Connection name").default(name))?;
