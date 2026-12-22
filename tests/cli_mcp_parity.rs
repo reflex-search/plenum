@@ -565,6 +565,46 @@ fn cli_usage_errors_are_json_envelopes() {
 }
 
 #[test]
+fn mcp_startup_errors_leave_stdout_to_json_rpc() {
+    let project = Project::new();
+    for args in [vec!["mcp", "--bogus"], vec!["mcp", "--name", "app", "--dsn-env", "PARITY_SECRET"]]
+    {
+        let output = project.run_cli(&args);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--"), "{output:?}");
+    }
+}
+
+#[test]
+fn connect_list_shows_references_but_no_password_or_command() {
+    let project = Project::new();
+    let base =
+        ["--engine", "mysql", "--host", "h", "--port", "1", "--user", "u", "--database", "d"];
+    for (name, credential) in [
+        ("env", ["--password-env", "PARITY_SECRET"]),
+        ("shell", ["--password-command", "echo s3cret-value"]),
+        ("inline", ["--password", "s3cret-value"]),
+    ] {
+        let mut args = vec!["connect", "--save", "global", "--name", name];
+        args.extend(base);
+        args.extend(credential);
+        let output = project.run_cli(&args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(!format!("{output:?}").contains("s3cret-value"), "{output:?}");
+    }
+    let output = project.run_cli(&["connect", "--list"]);
+    let listed = envelope(&output)["data"]["connections"].clone();
+    assert_eq!(listed.as_array().map(Vec::len), Some(3), "{listed}");
+    assert_eq!(listed[0]["password_env"], json!("PARITY_SECRET"));
+    assert_eq!(listed[2]["password_command"], json!(true));
+    assert!(!format!("{output:?}").contains("s3cret-value"), "{output:?}");
+
+    let output = project.run_cli(&["connect", "--list", "--engine", "mysql"]);
+    assert_eq!(envelope(&output)["error"]["code"], json!("INVALID_INPUT"));
+}
+
+#[test]
 fn help_and_version_stay_plain_text() {
     let project = Project::new();
     for args in [["--help"], ["--version"]] {
@@ -656,6 +696,9 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
         for (field, property) in schema["properties"].as_object().expect("properties") {
             assert!(property["type"].is_string(), "{name}.{field} has a plain type: {property}");
             assert!(property["description"].is_string(), "{name}.{field} is described");
+            if property["type"] == json!("array") {
+                assert!(property["items"].is_object(), "{name}.{field}: some clients need it");
+            }
         }
     }
 }
