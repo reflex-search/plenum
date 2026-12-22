@@ -1041,3 +1041,144 @@ async fn parity_envelope_error_has_code_and_message() {
     assert!(!err.error_code().is_empty(), "error must have a non-empty error_code");
     assert!(!err.message().is_empty(), "error must have a non-empty message");
 }
+
+fn seeded_db(tag: &str, seed: &str) -> (PathBuf, ConnectionConfig) {
+    let path = fixture_path(tag);
+    rusqlite::Connection::open(&path)
+        .expect("create fixture DB")
+        .execute_batch(seed)
+        .expect("seed fixture DB");
+    let config = ConnectionConfig::sqlite(path.clone());
+    (path, config)
+}
+
+async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableInfo {
+    let operation =
+        IntrospectOperation::TableDetails { name: name.to_string(), fields: TableFields::all() };
+    let IntrospectResult::TableDetails { table } =
+        SqliteEngine::introspect(config, &operation, None, None).await.expect("TableDetails")
+    else {
+        panic!("Expected TableDetails variant");
+    };
+    table
+}
+
+async fn list_indexes(config: &ConnectionConfig, table: Option<&str>) -> Vec<plenum::IndexSummary> {
+    let operation = IntrospectOperation::ListIndexes { table: table.map(ToString::to_string) };
+    let IntrospectResult::IndexList { indexes } =
+        SqliteEngine::introspect(config, &operation, None, None).await.expect("ListIndexes")
+    else {
+        panic!("Expected IndexList variant");
+    };
+    indexes
+}
+
+const HOSTILE_NAMES: [&str; 5] =
+    ["order", "two words", "it's", "say \"hi\"", "x); SELECT 1; -- \"' ]`"];
+
+#[tokio::test]
+async fn introspect_quotes_hostile_table_index_and_view_names() {
+    for name in HOSTILE_NAMES {
+        let quoted = name.replace('"', "\"\"");
+        let (path, config) = seeded_db(
+            "hostile",
+            &format!(
+                "CREATE TABLE \"{quoted}\" (id INTEGER PRIMARY KEY, parent INTEGER
+                     REFERENCES \"{quoted}\"(id));
+                 CREATE UNIQUE INDEX \"ix {quoted}\" ON \"{quoted}\"(parent);
+                 CREATE VIEW \"v {quoted}\" AS SELECT id FROM \"{quoted}\";"
+            ),
+        );
+
+        let table = table_details(&config, name).await;
+        assert_eq!(table.columns.len(), 2, "table {name}");
+        assert_eq!(table.primary_key, Some(vec!["id".to_string()]), "table {name}");
+        assert_eq!(table.foreign_keys[0].referenced_table, name);
+        assert_eq!(table.indexes[0].name, format!("ix {name}"));
+        assert_eq!(table.indexes[0].columns, ["parent"]);
+
+        let indexes = list_indexes(&config, Some(name)).await;
+        assert_eq!(indexes.len(), 1, "table {name}");
+        assert_eq!(indexes[0].columns, ["parent"]);
+        assert!(indexes[0].unique);
+
+        let operation = IntrospectOperation::ViewDetails { name: format!("v {name}") };
+        let IntrospectResult::ViewDetails { view } =
+            SqliteEngine::introspect(&config, &operation, None, None).await.expect("ViewDetails")
+        else {
+            panic!("Expected ViewDetails variant");
+        };
+        assert_eq!(view.columns[0].name, "id");
+        cleanup(&path);
+    }
+}
+
+#[tokio::test]
+async fn index_table_filter_is_data_not_sql() {
+    let (path, config) =
+        seeded_db("filter", "CREATE TABLE t (a INTEGER); CREATE INDEX ix_a ON t(a);");
+    assert!(list_indexes(&config, Some("x' OR '1'='1")).await.is_empty());
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn foreign_key_without_referenced_columns_reports_the_parent_primary_key() {
+    let (path, config) = seeded_db(
+        "implicit_fk",
+        "CREATE TABLE parent (b INTEGER, a INTEGER, PRIMARY KEY (a, b));
+         CREATE TABLE child (x INTEGER, y INTEGER, FOREIGN KEY (x, y) REFERENCES parent);",
+    );
+    let table = table_details(&config, "child").await;
+    assert_eq!(table.foreign_keys.len(), 1);
+    assert_eq!(table.foreign_keys[0].columns, ["x", "y"]);
+    assert_eq!(table.foreign_keys[0].referenced_columns, ["a", "b"]);
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn foreign_keys_are_listed_in_constraint_order() {
+    let columns = (0..12).map(|i| format!("c{i} INTEGER REFERENCES p(id)")).collect::<Vec<_>>();
+    let (path, config) = seeded_db(
+        "fk_order",
+        &format!(
+            "CREATE TABLE p (id INTEGER PRIMARY KEY); CREATE TABLE t ({});",
+            columns.join(", ")
+        ),
+    );
+    let names: Vec<String> =
+        table_details(&config, "t").await.foreign_keys.into_iter().map(|fk| fk.name).collect();
+    let expected: Vec<String> = (0..12).map(|i| format!("fk_t_{i}")).collect();
+    assert_eq!(names, expected);
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn expression_index_lists_only_its_named_columns() {
+    let (path, config) = seeded_db(
+        "expr_index",
+        "CREATE TABLE t (a TEXT, b TEXT); CREATE INDEX ix ON t(lower(a), b);",
+    );
+    assert_eq!(table_details(&config, "t").await.indexes[0].columns, ["b"]);
+    assert_eq!(list_indexes(&config, None).await[0].columns, ["b"]);
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn max_rows_stops_reading_an_endless_result() {
+    let config = ConnectionConfig::sqlite(":memory:".into());
+    let caps =
+        Capabilities { max_rows: Some(3), timeout_ms: Some(3_000), ..Capabilities::default() };
+    let sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+    let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await.expect("query");
+    assert_eq!(result.rows.len(), 3);
+    assert!(result.rows_truncated);
+    assert!(result.execution_ms < 2_000, "read until the timeout: {} ms", result.execution_ms);
+}
+
+#[tokio::test]
+async fn huge_timeout_does_not_panic() {
+    let config = ConnectionConfig::sqlite(":memory:".into());
+    let caps = Capabilities { timeout_ms: Some(u64::MAX), ..Capabilities::default() };
+    let result = plenum::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
+    assert_eq!(result.expect("query").rows.len(), 1);
+}

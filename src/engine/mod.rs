@@ -1,15 +1,4 @@
-//! Database Engine Traits and Core Types
-//!
-//! This module defines the core abstractions for database engines.
-//! Each engine (`PostgreSQL`, `MySQL`, `SQLite`) implements the `DatabaseEngine` trait.
-//!
-//! # Stateless Design
-//! All trait methods are stateless and take `&ConnectionConfig` as input.
-//! Connections are opened, used, and closed within each method call.
-//!
-//! # Engine Isolation
-//! Each engine implementation is completely independent.
-//! No shared SQL helpers or cross-engine abstractions.
+//! Engine-neutral types, the `DatabaseEngine` trait, and the only place that picks an engine.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,8 +16,7 @@ use crate::error::Result;
 
 /// TLS/SSL mode for database connections
 ///
-/// Maps to `PostgreSQL`'s `sslmode` parameter and equivalent `MySQL` semantics.
-/// `SQLite` ignores this field (no network TLS).
+/// Embedded engines ignore this.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SslMode {
@@ -47,9 +35,7 @@ pub enum SslMode {
 
 /// TLS/SSL configuration for a database connection
 ///
-/// All fields are opt-in. Missing-but-required inputs (e.g. `ca_cert` for
-/// `verify-ca`) fail fast with a normalised `CONNECTION_FAILED` error and
-/// no credential or path leakage in the message.
+/// A missing required input fails with `CONNECTION_FAILED` and never leaks a path or credential.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TlsConfig {
     /// SSL mode (disable / require / verify-ca / verify-full)
@@ -71,18 +57,15 @@ pub struct TlsConfig {
     pub client_key: Option<PathBuf>,
 }
 
-// Engine-specific implementations
 #[cfg(feature = "sqlite")]
-pub mod sqlite; // Phase 3 ✅
+pub mod sqlite;
 
 #[cfg(feature = "postgres")]
-pub mod postgres; // Phase 4 (in progress)
+pub mod postgres;
 
-// MySQL engine (Phase 5)
 #[cfg(feature = "mysql")]
 pub mod mysql;
 
-// DuckDB engine (REF-290)
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
 
@@ -121,8 +104,7 @@ impl std::fmt::Display for DatabaseType {
 
 /// Connection configuration for database engines
 ///
-/// This struct contains all parameters needed to establish a database connection.
-/// Fields are engine-specific (e.g., `file` only applies to `SQLite`).
+/// Which fields apply depends on the engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionConfig {
     /// Database engine type
@@ -252,7 +234,7 @@ pub struct ConnectionInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExplainFormat {
-    /// Return raw engine rows (default — byte-for-byte unchanged from pre-REF-282 behavior)
+    /// Return raw engine rows (default)
     #[default]
     Native,
     /// Return a normalized, engine-stable plan tree in `data.plan`
@@ -276,8 +258,7 @@ pub struct ExplainPlanNode {
 
 /// Query execution capabilities
 ///
-/// Capabilities define constraints for query execution.
-/// Plenum is strictly read-only - all write and DDL operations are rejected.
+/// Limits on read queries; nothing here can permit a write.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Capabilities {
     /// Maximum number of rows to return (enforced by engine)
@@ -301,7 +282,7 @@ pub struct Capabilities {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<usize>,
 
-    /// EXPLAIN output format; `None` / `Native` preserves pre-REF-282 behavior
+    /// EXPLAIN output format; `None` means `Native`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain_format: Option<ExplainFormat>,
 }
@@ -402,14 +383,8 @@ pub struct IndexInfo {
     pub unique: bool,
 }
 
-// Signature is dictated by serde's `skip_serializing_if`, which requires `fn(&T) -> bool`.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_false(b: &bool) -> bool {
-    !b
-}
-
 /// Query execution result
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct QueryResult {
     /// Column names in result set
     pub columns: Vec<String>,
@@ -425,7 +400,7 @@ pub struct QueryResult {
     pub execution_ms: u64,
 
     /// Whether the result was truncated (by `max_rows` or `max_bytes`); present in output when true
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rows_truncated: bool,
 
     /// Why the result was truncated: "rows" (`max_rows`) or "bytes" (`max_bytes`); absent when not truncated
@@ -437,24 +412,20 @@ pub struct QueryResult {
     pub plan: Option<ExplainPlanNode>,
 }
 
-/// Trim `result.rows` to fit within `max_bytes` of serialized JSON, at row boundaries.
-///
-/// Each row's contribution is measured as `serde_json::to_string(row).len()`. When the
-/// cumulative total would exceed the budget, the result is truncated at that row boundary.
-/// Sets `rows_truncated = true` and `truncated_by = Some("bytes")` when truncation occurs.
+/// Drop trailing rows so the serialized rows fit in `max_bytes`, and mark the result truncated.
 pub fn apply_byte_budget(result: &mut QueryResult, max_bytes: usize) {
-    let mut byte_count: usize = 0;
-    let mut cutoff: Option<usize> = None;
-    for (i, row) in result.rows.iter().enumerate() {
-        let row_bytes = serde_json::to_string(row).map_or(0, |s| s.len());
-        if byte_count + row_bytes > max_bytes {
-            cutoff = Some(i);
-            break;
-        }
-        byte_count += row_bytes;
-    }
-    if let Some(n) = cutoff {
-        result.rows.truncate(n);
+    let mut used: usize = 0;
+    let fitting = result
+        .rows
+        .iter()
+        .take_while(|row| {
+            let size = serde_json::to_string(row).map_or(usize::MAX, |json| json.len());
+            used = used.saturating_add(size);
+            used <= max_bytes
+        })
+        .count();
+    if fitting < result.rows.len() {
+        result.rows.truncate(fitting);
         result.rows_truncated = true;
         result.truncated_by = Some("bytes".to_string());
     }
@@ -470,10 +441,7 @@ pub struct TimeOnlyResult {
     pub rows_matched: usize,
 }
 
-/// Introspection operation types
-///
-/// Defines the type of introspection operation to perform.
-/// Each operation returns different data (see `IntrospectResult`).
+/// What to introspect; each operation has a matching [`IntrospectResult`] variant.
 #[derive(Debug, Clone)]
 pub enum IntrospectOperation {
     /// List all databases (requires wildcard connection)
@@ -509,11 +477,8 @@ pub enum IntrospectOperation {
     },
 }
 
-/// Table detail field selectors
-///
-/// Controls which fields are included when introspecting a specific table.
-/// Default (all true) returns complete table information.
-#[allow(clippy::struct_excessive_bools)]
+/// Which parts of a table to include; the default is all of them.
+#[expect(clippy::struct_excessive_bools, reason = "four independent selectors")]
 #[derive(Debug, Clone)]
 pub struct TableFields {
     /// Include column information
@@ -541,7 +506,7 @@ impl TableFields {
 
     /// Create field selectors with specific fields enabled
     #[must_use]
-    #[allow(clippy::fn_params_excessive_bools)]
+    #[expect(clippy::fn_params_excessive_bools, reason = "four independent selectors")]
     pub const fn new(columns: bool, primary_key: bool, foreign_keys: bool, indexes: bool) -> Self {
         Self { columns, primary_key, foreign_keys, indexes }
     }
@@ -631,43 +596,18 @@ pub struct ViewInfo {
     pub columns: Vec<ColumnInfo>,
 }
 
-/// Database engine trait
-///
-/// All database engines implement this trait.
-/// Each method is stateless and takes a connection config as input.
+/// A database engine. Every call opens its own connection and closes it before returning.
 pub trait DatabaseEngine {
-    /// Validate connection and return connection information
-    ///
-    /// This method:
-    /// 1. Opens a connection using the provided config
-    /// 2. Retrieves server version and connection metadata
-    /// 3. Closes the connection
-    /// 4. Returns connection info or error
-    ///
-    /// No persistent connection is maintained.
+    /// Connect and report what was connected to.
     fn validate_connection(
         config: &ConnectionConfig,
     ) -> impl std::future::Future<Output = Result<ConnectionInfo>> + Send;
 
-    /// Introspect database schema
-    ///
-    /// This method:
-    /// 1. Opens a connection
-    /// 2. Performs the requested introspection operation
-    /// 3. Closes the connection
-    /// 4. Returns operation-specific results or error
-    ///
-    /// # Parameters
-    /// - `config`: Database connection configuration
-    /// - `operation`: The type of introspection to perform
-    /// - `database`: Optional database override (reconnects with different database)
-    /// - `schema`: Optional schema filter (Postgres/MySQL only, ignored by `SQLite`)
+    /// Run one introspection operation.
     ///
     /// # Errors
-    /// - Operation not supported by engine (e.g., `ListSchemas` on MySQL/SQLite)
-    /// - Connection failure
-    /// - Table/view not found (for detail operations)
-    /// - Query execution failure
+    /// `INVALID_INPUT` when the engine does not support the operation, `database` or `schema`,
+    /// or when the named table or view does not exist.
     fn introspect(
         config: &ConnectionConfig,
         operation: &IntrospectOperation,
@@ -675,20 +615,7 @@ pub trait DatabaseEngine {
         schema: Option<&str>,
     ) -> impl std::future::Future<Output = Result<IntrospectResult>> + Send;
 
-    /// Execute a query with capability constraints
-    ///
-    /// This method:
-    /// 1. Opens a connection
-    /// 2. Validates capabilities against the query
-    /// 3. Executes the query if permitted
-    /// 4. Closes the connection
-    /// 5. Returns query results or error
-    ///
-    /// Capability violations MUST fail before query execution.
-    ///
-    /// `params` are bound server-side via each engine's native placeholders
-    /// (`$1`/`$2` for Postgres, `?` for MySQL/SQLite).  Pass an empty slice
-    /// when the query has no placeholders.
+    /// Execute checked SQL, binding `params` to the engine's native placeholders.
     fn execute(
         config: &ConnectionConfig,
         sql: &ReadOnlySql,
@@ -1021,7 +948,6 @@ mod tests {
             "db".to_string(),
         );
         let json = serde_json::to_string(&config).unwrap();
-        // tls field should not appear in JSON when None
         assert!(!json.contains("\"tls\""));
     }
 
@@ -1047,9 +973,9 @@ mod tests {
         let mut result = QueryResult {
             columns: vec!["v".to_string()],
             rows: vec![
-                vec![json!("aaaaaaaaaa")], // ~14 bytes serialized
-                vec![json!("bbbbbbbbbb")], // ~14 bytes
-                vec![json!("cccccccccc")], // ~14 bytes
+                vec![json!("aaaaaaaaaa")],
+                vec![json!("bbbbbbbbbb")],
+                vec![json!("cccccccccc")],
             ],
             rows_affected: None,
             execution_ms: 0,
@@ -1057,7 +983,6 @@ mod tests {
             truncated_by: None,
             plan: None,
         };
-        // Budget tight enough for 2 rows but not 3
         apply_byte_budget(&mut result, 30);
         assert_eq!(result.rows.len(), 2);
         assert!(result.rows_truncated);
