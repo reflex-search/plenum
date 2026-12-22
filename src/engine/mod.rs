@@ -105,7 +105,7 @@ impl std::fmt::Display for DatabaseType {
 /// Connection configuration for database engines
 ///
 /// Which fields apply depends on the engine.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ConnectionConfig {
     /// Database engine type
     pub engine: DatabaseType,
@@ -123,7 +123,6 @@ pub struct ConnectionConfig {
     pub user: Option<String>,
 
     /// Password (for postgres/mysql)
-    /// WARNING: Sensitive data, do not log or include in error messages
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 
@@ -138,6 +137,22 @@ pub struct ConnectionConfig {
     /// TLS/SSL configuration (postgres and mysql only; ignored by sqlite)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
+}
+
+impl std::fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { engine, host, port, user, password, database, file, tls } = self;
+        f.debug_struct("ConnectionConfig")
+            .field("engine", engine)
+            .field("host", host)
+            .field("port", port)
+            .field("user", user)
+            .field("password", &password.as_ref().map(|_| "[redacted]"))
+            .field("database", database)
+            .field("file", file)
+            .field("tls", tls)
+            .finish()
+    }
 }
 
 impl ConnectionConfig {
@@ -849,6 +864,24 @@ mod tests {
         assert_eq!(serde_json::to_string(&DatabaseType::MySQL).unwrap(), r#""mysql""#);
         assert_eq!(serde_json::to_string(&DatabaseType::SQLite).unwrap(), r#""sqlite""#);
         assert_eq!(serde_json::to_string(&DatabaseType::DuckDB).unwrap(), r#""duckdb""#);
+    }
+
+    #[test]
+    fn debug_shows_whether_a_password_is_set_but_never_the_password() {
+        let mut config = ConnectionConfig::postgres(
+            "db.example".to_string(),
+            5432,
+            "app".to_string(),
+            "hunter2".to_string(),
+            "shop".to_string(),
+        );
+        for text in [format!("{config:?}"), format!("{config:#?}")] {
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(text.contains("db.example"), "{text}");
+            assert!(text.contains("password: Some("), "{text}");
+        }
+        config.password = None;
+        assert!(format!("{config:?}").contains("password: None"));
     }
 
     #[test]
