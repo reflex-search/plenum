@@ -278,6 +278,22 @@ jobs:
 
           gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
 
+  # Added by hand; `allow-dirty` in dist-workspace.toml stops dist from removing it.
+  # A release created with GITHUB_TOKEN starts no other workflow, so start publishing here.
+  publish-packages:
+    needs:
+      - plan
+      - host
+    if: ${{ always() && needs.host.result == 'success' }}
+    runs-on: "ubuntu-22.04"
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - run: gh workflow run publish-packages.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"
+
   announce:
     needs:
       - plan

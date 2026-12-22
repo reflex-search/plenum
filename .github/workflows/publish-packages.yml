@@ -1,16 +1,13 @@
 name: Publish Packages
 
 on:
-  # Fire when the GitHub Release is published. cargo-dist creates that release
-  # after a successful version-tag build. crates.io Trusted Publishing REJECTS
-  # the `workflow_run` trigger ("does not support the workflow_run event"), so
-  # we key off `release`, which it accepts, instead.
-  release:
-    types: [published]
+  # release.yml starts this once the GitHub Release exists. Other triggers do not
+  # work: crates.io Trusted Publishing rejects `workflow_run`, and GitHub sends no
+  # `release` event for a release that a workflow created with GITHUB_TOKEN.
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish'
+        description: 'Release tag to publish, such as v2.1.1'
         required: true
 
 permissions:
@@ -21,10 +18,10 @@ jobs:
   publish-crates-io:
     name: Publish to crates.io
     runs-on: ubuntu-latest
-    # Auto: when the GitHub Release is published. Or manual dispatch.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'release' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -41,34 +38,15 @@ jobs:
   publish-npm:
     name: Publish to NPM
     runs-on: ubuntu-latest
-    # Auto: when the GitHub Release is published. Or manual dispatch.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'release' }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Get release tag
-        id: get_tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.tag }}"
-          else
-            # release event: the published release's tag
-            TAG="${{ github.event.release.tag_name }}"
-          fi
-
-          # Ensure tag has 'v' prefix if it's a version number
-          if [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
-            TAG="v${TAG}"
-          fi
-
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Using release tag: ${TAG}"
 
       - name: Download npm package from release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
         run: |
-          gh release download "${{ steps.get_tag.outputs.tag }}" \
+          gh release download "$TAG" \
             --pattern "*-npm-package.tar.gz" \
             --dir ./npm-packages
 
