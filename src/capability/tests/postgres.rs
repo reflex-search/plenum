@@ -359,3 +359,8 @@ fn names_that_only_contain_a_forbidden_name_are_accepted() {
         &["SELECT lo_exported FROM audit", "SELECT 'call lo_export here' AS note"],
     );
 }
+
+#[test]
+fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
+    assert_rejected(Postgres, &["WITH x AS (SELECT 1) COPY (SELECT 1) TO PROGRAM 'x'"]);
+}

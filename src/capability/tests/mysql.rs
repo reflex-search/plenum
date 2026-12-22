@@ -280,3 +280,8 @@ fn every_quoting_mode_is_needed_to_see_a_hidden_write() {
 fn only_real_explain_options_are_skipped() {
     assert_rejected(MySQL, &["EXPLAIN x = y SELECT 1", "EXPLAIN FORMAT JSON y SELECT 1"]);
 }
+
+#[test]
+fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
+    assert_rejected(MySQL, &["WITH x AS (SELECT 1) UPDATE (t) SET a = 1"]);
+}
