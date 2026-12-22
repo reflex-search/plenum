@@ -104,7 +104,8 @@ pub struct Selection {
     #[arg(long)]
     pub dsn: Option<String>,
 
-    /// Name of a saved connection. Other connection fields override its values. Without a name,
+    /// Name of a saved connection. Other connection fields override its values; a new host or
+    /// port also needs a password source. Without a name,
     /// engine or DSN, the project's default connection is used (recommended).
     #[arg(long = "name", value_name = "NAME")]
     pub connection: Option<String>,
@@ -271,7 +272,17 @@ impl Overrides {
             && self.credential.is_none()
     }
 
+    /// Refuses to send a saved password to a server it was not saved for.
     fn apply(self, mut config: ConnectionConfig) -> Result<ConnectionConfig> {
+        let moved = self.host.is_some() && self.host != config.host
+            || self.port.is_some() && self.port != config.port;
+        if moved && config.password.is_some() && self.credential.is_none() {
+            return Err(PlenumError::invalid_input(
+                "'host' or 'port' points a saved connection at another server, so its saved \
+                 password is not used. Give this call a password source, such as password_env, or \
+                 save a connection for that server",
+            ));
+        }
         if let Some(engine) = self.engine {
             config.engine = engine;
         }
@@ -594,6 +605,32 @@ mod tests {
         let call = selection(json!({ "dsn": "mysql://u:p@h/d", "ssl_mode": "require" }));
         let config = call.resolve(&Binding::default()).unwrap();
         assert_eq!(config.tls.unwrap().sslmode, SslMode::Require);
+    }
+
+    #[test]
+    fn a_saved_password_is_never_sent_to_another_server() {
+        let apply = |arguments: Value| {
+            let saved = parse_dsn("postgres://u:saved-secret@db:5432/app").unwrap();
+            Overrides::try_from(fields(arguments)).unwrap().apply(saved)
+        };
+        for moved in [json!({ "host": "other" }), json!({ "port": 5433 })] {
+            let error = apply(moved.clone()).unwrap_err();
+            assert_eq!(error.error_code(), "INVALID_INPUT", "{moved}");
+            assert!(error.message().contains("password_env"), "{error}");
+            assert!(!error.message().contains("saved-secret"), "{error}");
+
+            let mut own_password = moved;
+            own_password["password"] = json!("own");
+            assert_eq!(apply(own_password).unwrap().password.as_deref(), Some("own"));
+        }
+        for same_server in [
+            json!({ "database": "tenant" }),
+            json!({ "user": "v" }),
+            json!({ "host": "db", "port": 5432 }),
+        ] {
+            let config = apply(same_server).unwrap();
+            assert_eq!(config.password.as_deref(), Some("saved-secret"));
+        }
     }
 
     #[test]

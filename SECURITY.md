@@ -48,7 +48,8 @@ Config files are plain JSON. Prefer a reference over a stored password:
 - `--password` is visible in process lists and shell history.
 - New global config files are readable only by their owner. Local ones follow your umask, because teams commit them.
 - **Review `password_command` in configs you did not write.** A saved connection runs its command whenever it is used, including through the MCP server, and `.plenum/config.json` can arrive with a repository.
-- **A call may override the host of a saved connection.** The saved password then goes to that host. Bind the server to a user whose password is worth little, as above.
+- **A saved password goes only to the server it was saved for.** A call that overrides the host or port must bring its own password source.
+- **A call may name any environment variable as its password, and any host to send it to.** Start the MCP server with only the variables it needs.
 
 `plenum mcp --dsn-env NAME` reads only the variable `NAME`. Plenum never looks for credentials by itself.
 

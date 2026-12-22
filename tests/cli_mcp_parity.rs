@@ -462,6 +462,28 @@ fn credential_references_work_the_same_on_both_surfaces() {
 }
 
 #[test]
+fn a_saved_connection_moves_to_another_server_only_with_its_own_password() {
+    let project = Project::new();
+    let saved = json!({
+        "engine": "postgres", "host": "127.0.0.1", "port": 1, "user": "u", "database": "d",
+        "password_env": "PARITY_SECRET", "save": "local", "name": "pg"
+    });
+    assert!(matches!(project.cli("connect", &saved), Outcome::Data(_)));
+    for (overrides, code) in [
+        (json!({ "host": "localhost" }), "INVALID_INPUT"),
+        (json!({ "port": 2 }), "INVALID_INPUT"),
+        (json!({ "port": 2, "password_env": "PARITY_SECRET" }), "CONNECTION_FAILED"),
+        (json!({ "database": "tenant" }), "CONNECTION_FAILED"),
+    ] {
+        let mut request = overrides;
+        request["connection"] = json!("pg");
+        assert_eq!(project.mcp("connect", &request), Outcome::Code(code.to_string()), "{request}");
+        request["sql"] = json!("SELECT 1");
+        project.both_fail("query", &request, code);
+    }
+}
+
+#[test]
 fn a_dsn_is_a_complete_connection_on_both_surfaces() {
     let project = Project::new();
     let dsn = format!("sqlite:{}", text(&project.db("app.db")));

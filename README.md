@@ -222,8 +222,8 @@ Inspect database schema and return structured JSON.
 | `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
 | `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `--host <HOST>` | — | Host override |
-| `--port <PORT>` | — | Port override |
+| `--host <HOST>` | — | Host override. Needs a password flag too: a saved password is never sent to another server |
+| `--port <PORT>` | — | Port override. Needs a password flag too |
 | `--user <USER>` | — | Username override |
 | `--password <PASSWORD>` | — | Password override |
 | `--password-env <VAR>`, `--password-command <CMD>`, `--keychain-service` with `--keychain-account` | — | Password by reference, as in `connect` |

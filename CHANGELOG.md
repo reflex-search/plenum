@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refused now: text whose end depends on a server setting, such as `'it\'s'` on MySQL. Write `'it''s'`
 - MCP tools reject unknown arguments, and arguments out of range, instead of ignoring or truncating them
 - An unknown `--name` is an error even when other connection flags are given
+- Overriding the `host` or `port` of a saved connection needs a password source in the same call. A saved password is no longer sent to another server
 - A DSN cannot be combined with other connection fields except TLS
 - `--explain-format` rejects unknown values
 - A password source given with SQLite or DuckDB is an error, and so is an empty password variable
