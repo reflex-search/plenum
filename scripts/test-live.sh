@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live-DB test harness for Plenum (REF-274 / REF-275).
+# Live-DB test harness for Plenum.
 #
 # Brings up seeded MySQL 8.0 / MySQL 8.4 / PostgreSQL 16 containers, exports
 # the PLENUM_TEST_*_DSN env contract, runs the live integration suites, and
@@ -66,7 +66,7 @@ export PLENUM_TEST_POSTGRES_DSN="postgres://plenum:plenum_pw@127.0.0.1:${POSTGRE
 
 echo "==> Running live test suites" >&2
 cd "$REPO_ROOT"
-cargo test --test live_mysql --test live_postgres -- --include-ignored
+cargo test --test live_mysql --test live_postgres --test live_read_only -- --include-ignored
 
 if [[ "$KEEP" -eq 1 ]]; then
     cat >&2 <<EOF

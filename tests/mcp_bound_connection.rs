@@ -1,4 +1,4 @@
-//! End-to-end coverage for the `plenum mcp` connection-binding flags (REF-297):
+//! End-to-end coverage for the `plenum mcp` connection-binding flags:
 //! `--project-path`, `--name`, and `--dsn-env`.
 //!
 //! The MCP server is decoupled from the launcher's cwd: the binding captured at
@@ -14,6 +14,19 @@
 //! - `--project-path` re-keys config resolution; global config is keyed by
 //!   project path, so a global connection resolves regardless of cwd.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -21,8 +34,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-
-// ─── helpers ────────────────────────────────────────────────────────────────
 
 /// Create a unique, empty scratch directory with no `.plenum` config.
 fn scratch(tag: &str) -> PathBuf {
@@ -182,12 +193,10 @@ fn assert_no_error(resp: &Value) {
     );
 }
 
-// ─── Criterion 4: no binding + no config → structured error naming the flags ──
-
 #[test]
 fn no_binding_and_no_config_names_the_required_flags() {
     let cwd = scratch("noflags");
-    let xdg = scratch("noflags-xdg"); // empty → no global config
+    let xdg = scratch("noflags-xdg");
     let mut child = spawn_mcp(&[], &[], &cwd, &xdg);
     let resp = handshake_then_connect(&mut child);
     let _ = child.kill();
@@ -202,20 +211,15 @@ fn no_binding_and_no_config_names_the_required_flags() {
     let _ = std::fs::remove_dir_all(&xdg);
 }
 
-// ─── Credential safety: no ambient pickup of DATABASE_URL ─────────────────────
-
 #[test]
 fn database_url_is_never_used_as_an_ambient_source() {
     let cwd = scratch("ambient");
     let xdg = scratch("ambient-xdg");
-    // A valid ambient DSN is present but no --dsn-env flag names it.
     let mut child = spawn_mcp(&[], &[("DATABASE_URL", "sqlite::memory:")], &cwd, &xdg);
     let resp = handshake_then_connect(&mut child);
     let _ = child.kill();
     let _ = child.wait();
 
-    // Must fail (not silently resolve from DATABASE_URL), and the error must not
-    // reference the ambient variable it was never told to read.
     let msg = error_message(&resp);
     assert!(!msg.contains("DATABASE_URL"), "must not reference the ambient var: {msg}");
     assert!(msg.contains("--dsn-env"), "should point the operator at the flags: {msg}");
@@ -223,8 +227,6 @@ fn database_url_is_never_used_as_an_ambient_source() {
     let _ = std::fs::remove_dir_all(&cwd);
     let _ = std::fs::remove_dir_all(&xdg);
 }
-
-// ─── Criterion 3: --dsn-env resolves the DSN from ONLY the named variable ─────
 
 #[test]
 fn dsn_env_resolves_connection_from_named_variable() {
@@ -252,7 +254,6 @@ fn dsn_env_resolves_connection_from_named_variable() {
 fn dsn_env_unset_variable_errors_and_names_the_variable() {
     let cwd = scratch("dsnenv-unset");
     let xdg = scratch("dsnenv-unset-xdg");
-    // The var is deliberately not provided to the child.
     let mut child = spawn_mcp(&["--dsn-env", "PLENUM_ITEST_UNSET"], &[], &cwd, &xdg);
     let resp = handshake_then_connect(&mut child);
     let _ = child.kill();
@@ -265,17 +266,14 @@ fn dsn_env_unset_variable_errors_and_names_the_variable() {
     let _ = std::fs::remove_dir_all(&xdg);
 }
 
-// ─── Criterion 1: --project-path pins resolution regardless of launcher cwd ───
-
 #[test]
 fn project_path_pins_resolution_regardless_of_cwd() {
-    let cwd = scratch("projpath-cwd"); // empty: no local config here
+    let cwd = scratch("projpath-cwd");
     let xdg = scratch("projpath-xdg");
     let db = xdg.join("proj.db");
     create_sqlite_db(&db);
     let proj = format!("/plenum-itest-proj-{}", std::process::id());
 
-    // Global config keyed by the project path — resolvable from any cwd.
     write_global_config(
         &xdg,
         &json!({
@@ -303,12 +301,9 @@ fn project_path_pins_resolution_regardless_of_cwd() {
 
 #[test]
 fn project_path_loads_local_config_from_the_project_directory() {
-    // The core of `resolve_connection_in_project`: a LOCAL `.plenum/config.json`
-    // living inside the pinned project is loaded even when the server is launched
-    // from an unrelated cwd with no config of its own.
     let proj = scratch("localcfg-proj");
-    let launch_cwd = scratch("localcfg-launch"); // different, config-less cwd
-    let xdg = scratch("localcfg-xdg"); // empty global config
+    let launch_cwd = scratch("localcfg-launch");
+    let xdg = scratch("localcfg-xdg");
     let db = proj.join("app.db");
     create_sqlite_db(&db);
 
@@ -337,8 +332,6 @@ fn project_path_loads_local_config_from_the_project_directory() {
     let _ = std::fs::remove_dir_all(&xdg);
 }
 
-// ─── Criteria 2 + 5: --name selects a connection within the bound project ─────
-
 #[test]
 fn name_selects_connection_and_combines_with_project_path() {
     let cwd = scratch("name-cwd");
@@ -347,8 +340,6 @@ fn name_selects_connection_and_combines_with_project_path() {
     create_sqlite_db(&good_db);
     let proj = format!("/plenum-itest-named-{}", std::process::id());
 
-    // Default ("staging") points at an unopenable path; "prod" is valid.
-    // Selecting --name prod must succeed, proving the name overrides the default.
     write_global_config(
         &xdg,
         &json!({
@@ -377,8 +368,6 @@ fn name_selects_connection_and_combines_with_project_path() {
     let _ = std::fs::remove_dir_all(&cwd);
     let _ = std::fs::remove_dir_all(&xdg);
 }
-
-// ─── Criterion 5: --dsn-env conflicts with saved-config selectors ─────────────
 
 #[test]
 fn dsn_env_conflicts_with_project_path_at_cli() {
@@ -414,12 +403,8 @@ fn dsn_env_conflicts_with_name_at_cli() {
     );
 }
 
-// ─── REF-298: credential safety on the MCP connect tool ──────────────────────
-
 #[test]
 fn connect_rejects_inline_plaintext_password() {
-    // Inline plaintext 'password' must be rejected with a capability error,
-    // directing the caller to reference-based credential sourcing.
     let cwd = scratch("inline-pw");
     let xdg = scratch("inline-pw-xdg");
     let mut child = spawn_mcp(&[], &[], &cwd, &xdg);
@@ -441,7 +426,6 @@ fn connect_rejects_inline_plaintext_password() {
     let msg = error_message(&resp);
     assert!(msg.contains("CAPABILITY_VIOLATION"), "must be a capability error: {msg}");
     assert!(msg.contains("password_env"), "must point to references: {msg}");
-    // The plaintext secret must never be echoed back.
     assert!(!msg.contains("hunter2"), "must not leak the secret: {msg}");
 
     let _ = std::fs::remove_dir_all(&cwd);
@@ -450,8 +434,6 @@ fn connect_rejects_inline_plaintext_password() {
 
 #[test]
 fn connect_save_local_persists_by_reference() {
-    // save: "local" writes <project>/.plenum/config.json storing only the
-    // credential reference — never the plaintext secret.
     let cwd = scratch("save-local");
     let xdg = scratch("save-local-xdg");
     let mut child = spawn_mcp(&[], &[], &cwd, &xdg);
@@ -493,8 +475,6 @@ fn connect_save_local_persists_by_reference() {
 
 #[test]
 fn connect_save_requires_a_credential_reference_shape() {
-    // A keychain reference needs BOTH service and account; supplying only one
-    // is rejected before anything is written.
     let cwd = scratch("save-badkc");
     let xdg = scratch("save-badkc-xdg");
     let mut child = spawn_mcp(&[], &[], &cwd, &xdg);
@@ -519,13 +499,6 @@ fn connect_save_requires_a_credential_reference_shape() {
     let _ = std::fs::remove_dir_all(&cwd);
     let _ = std::fs::remove_dir_all(&xdg);
 }
-
-// ─── password_command is not accepted from MCP tool arguments ────────────────
-//
-// `password_command` runs a shell command (`sh -c`). Accepting it from tool
-// arguments would let any agent execute arbitrary commands on the host, so
-// every MCP tool rejects it before anything runs. The CLI flag and wizard
-// remain available to humans.
 
 /// Call `tool` with `password_command` set to a command that creates a marker
 /// file, then assert a capability error and that the command never ran.
@@ -596,7 +569,6 @@ fn query_rejects_password_command() {
 
 #[test]
 fn password_command_is_rejected_even_with_a_named_connection() {
-    // A named-connection call must not silently ignore the field either.
     assert_password_command_rejected(
         "query",
         "pwcmd-named",

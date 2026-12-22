@@ -7,7 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **Statements hidden from the read-only check could write.** On MySQL, `--` without a following space and backslash-escaped quotes could hide a second statement that switched off the read-only session, and `INTO OUTFILE` could write server files. On PostgreSQL, escape strings, dollar quotes, nested comments and quoted function names could hide `lo_export`. The check now splits SQL by each engine's own rules and refuses text without one certain reading
+- **PostgreSQL: `--list-indexes <table>` was open to SQL injection** and could write. The name is now a bound parameter
+- MySQL runs exactly one statement per call, and every PostgreSQL and MySQL session is read-only, including for `introspect` and `connect --test`
+- Saving a connection again from the interactive picker replaced its `password_env` with the plaintext password
+- Errors no longer repeat a DSN or a rejected value, which could contain a password
+- TLS options given with a DSN were ignored, and `ssl_ca` without `ssl_mode` meant no TLS. The first now applies, the second is an error
+- New global config files are readable only by their owner
+- SQLite is updated from 3.46.0 to 3.54.1, which fixes CVE-2026-119375: a crafted database file could make queries return stray process memory
+
+### Breaking
+
+- Refused now: `FOR UPDATE`/`FOR SHARE`, `nextval`, `setval`, `set_config`, advisory and named locks, functions that run SQL held in a string, `READ WRITE` transactions, SQLite `BEGIN IMMEDIATE`/`EXCLUSIVE`, and nested comments
+- Refused now: text whose end depends on a server setting, such as `'it\'s'` on MySQL. Write `'it''s'`
+- MCP tools reject unknown arguments, and arguments out of range, instead of ignoring or truncating them
+- An unknown `--name` is an error even when other connection flags are given
+- Overriding the `host` or `port` of a saved connection needs a password source in the same call. A saved password is no longer sent to another server
+- A DSN cannot be combined with other connection fields except TLS
+- `--explain-format` rejects unknown values
+- A password source given with SQLite or DuckDB is an error, and so is an empty password variable
+- Mistakes in CLI flags return a JSON `INVALID_INPUT` envelope on stdout and exit with code 2
+- A wrong number of PostgreSQL parameters is `INVALID_INPUT` instead of `QUERY_FAILED`
+- Saving a connection needs write access to the config's directory, and does not create the target of a dangling symlink
+- Building needs Rust 1.89
+- `introspect` checks its options before it looks up the connection, so those errors no longer name an engine
+
+### Added
+
+- MCP `query`: `offset`, `params` and `check_only`. All MCP tools: `ssl_mode`, `ssl_ca`, `ssl_cert` and `ssl_key`
+- MCP errors carry Plenum's error code in `error.data.code`
+- CLI `query` and `introspect`: `--password-env`, `--password-command`, `--keychain-service` and `--keychain-account`. CLI `query`: `--target-database`
+- CI: guardrail tests, Kani proofs and mutation tests of changed lines
+
+### Fixed
+
+- Concurrent `connect --save` runs lost connections, and an interrupted save could empty the config file
+- A SQLite or DuckDB timeout that expired before the query started was lost, so the query ran without a limit
+- MCP `introspect` with `diff_against` looked in the server's working directory instead of the bound project
+- `connect --list --project-path X` did not list the connections in X's own config
+- `--diff-against` reports an index or foreign key that kept its name but changed. It is in both the removed and the added list
+- Non-ASCII characters in a DSN, percent-encoded or not, are no longer garbled
+- SQLite: names with quotes or reserved words, tables such as `sqlite3data`, unnamed foreign key targets and composite primary keys are reported correctly
+- "Available connections" and saved config files now have a stable order
+- PostgreSQL: parameters bind to every numeric type, text, dates, JSON and enums, structured `EXPLAIN` works, and errors include the server's message
+- MySQL: describing a view or an expression index no longer crashes, integers above 2^63 keep their value, connections close after errors, and a `SELECT` after a comment returns its rows
+- `;` inside text, and a tab or line break after `SELECT`, are no longer refused
 
 ---
 

@@ -1,10 +1,5 @@
-//! Generates and writes JSON Schema files for all Plenum output envelopes.
-//!
-//! Run with: `cargo run --bin generate-schemas`
-//!
-//! Output files are written to `schemas/` relative to the workspace root.
-//! Run this whenever output types change to keep the checked-in schemas in sync.
-//! The drift test in `tests/schema_drift.rs` fails if schemas are stale.
+//! Writes `schemas/*.json` from the output types. Run after changing one;
+//! `tests/schema_drift.rs` fails until then.
 
 use plenum::{
     ConnectSaveResult, ConnectionInfo, ErrorEnvelope, IntrospectResult, QueryResult,
@@ -13,7 +8,8 @@ use plenum::{
 use schemars::schema_for;
 use std::fs;
 
-fn main() {
+#[expect(clippy::disallowed_methods, reason = "writes the checked-in schemas")]
+fn main() -> std::io::Result<()> {
     let schemas: &[(&str, schemars::schema::RootSchema)] = &[
         ("schemas/error_envelope.json", schema_for!(ErrorEnvelope)),
         ("schemas/connect_success.json", schema_for!(SuccessEnvelope<ConnectionInfo>)),
@@ -23,8 +19,7 @@ fn main() {
     ];
 
     for (path, schema) in schemas {
-        let json = serde_json::to_string_pretty(schema).expect("schema serialization");
-        fs::write(path, format!("{json}\n")).unwrap_or_else(|e| panic!("write {path}: {e}"));
-        println!("Generated {path}");
+        fs::write(path, format!("{}\n", serde_json::to_string_pretty(schema)?))?;
     }
+    Ok(())
 }

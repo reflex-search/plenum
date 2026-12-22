@@ -1,13 +1,19 @@
-//! Dev-only seeder for the `DuckDB` evidence demo (`make duckdb-evidence`).
-//!
-//! Creates a seeded `.duckdb` file mirroring the logical dataset used by the
-//! `MySQL` / `PostgreSQL` live seeds and the `duckdb_parity` fixture, so the
-//! release `plenum` binary can be exercised end-to-end against it.
-//!
-//! This is an example (never shipped in release artifacts) because plenum
-//! itself is strictly read-only and cannot seed a database.
+//! Builds the database for `make duckdb-evidence`; plenum itself cannot write one.
 //!
 //! Usage: `cargo run --example seed_duckdb -- <path.duckdb>`
+
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 
 use duckdb::Connection;
 
@@ -18,7 +24,6 @@ fn main() {
         "refusing to touch a path that does not end in .duckdb: {path}"
     );
 
-    // Deterministic: always rebuild from scratch.
     let _ = std::fs::remove_file(&path);
     if let Some(parent) = std::path::Path::new(&path).parent() {
         std::fs::create_dir_all(parent).expect("create parent dir");

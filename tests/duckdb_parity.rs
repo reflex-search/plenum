@@ -1,27 +1,17 @@
-//! `DuckDB` offline parity suite — REF-290.
-//!
-//! Brings the `DuckDB` test coverage to parity with the `SQLite` offline suite
-//! (REF-278) and the live-DB coverage matrix (`MySQL` / `PostgreSQL`). The
-//! fixture dataset mirrors the logical dataset from the live seed scripts:
-//!   `type_matrix`, customers, orders, `order_items`, `bulk_rows`, `v_order_totals`.
-//!
-//! All tests run offline — no Docker required.  Plain `cargo test` includes
-//! them all.  Uses the `DuckDbEngine` API directly; no CLI binary is spawned.
-//!
-//! Coverage matrix:
-//!   connect      — valid path; nonexistent file → normalized error envelope
-//!   introspect   — tables, columns + native types, PK, composite FK, indexes,
-//!                  views, schemas, comments, row estimates; stable JSON shape
-//!   query allowed — SELECT, EXPLAIN, EXPLAIN (FORMAT JSON), SHOW, DESCRIBE,
-//!                  SUMMARIZE, PRAGMA allowlist, transaction control
-//!   query denied  — INSERT / UPDATE / DELETE / CREATE / DROP / ALTER / COPY /
-//!                  ATTACH → `CAPABILITY_VIOLATION` before execution, then
-//!                  re-query to prove DB state unchanged
-//!   safety       — `max_rows` truncation + `rows_truncated` flag; `timeout_ms`
-//!                  (interrupt handle) tested for fast and long queries
-//!   envelope     — `QueryResult` / `IntrospectResult` serialize to valid JSON;
-//!                  deterministic with `execution_ms` excluded
+//! `DuckDB` offline parity with the live `MySQL` and `PostgreSQL` suites.
 
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 #![cfg(feature = "duckdb")]
 
 use plenum::engine::duckdb::DuckDbEngine;
@@ -29,10 +19,6 @@ use plenum::engine::{IntrospectOperation, IntrospectResult, TableFields};
 use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-// ============================================================================
-// Fixture helpers
-// ============================================================================
 
 static FIXTURE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -42,16 +28,7 @@ fn fixture_path(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("plenum_duckdb_parity_{tag}_{pid}_{id}.duckdb"))
 }
 
-/// Build the full parity fixture dataset into a fresh temp file.
-///
-/// Mirrors the logical dataset from the `MySQL` / `PostgreSQL` seed scripts
-/// and the `SQLite` parity fixture (REF-278), using `DuckDB` native types:
-///   - `type_matrix`   — one column per interesting `DuckDB` type
-///   - `customers`     — simple PK + UNIQUE index on email, emoji in data
-///   - `orders`        — composite PK, FK → customers
-///   - `order_items`   — composite 3-col PK, composite FK → orders, index on sku
-///   - `bulk_rows`     — 1 500 deterministic rows for `max_rows` tests
-///   - `v_order_totals` — view over orders + `order_items`
+/// The logical dataset of `tests/live/seed`, in this engine's native types.
 fn build_parity_fixture() -> PathBuf {
     use duckdb::Connection;
 
@@ -60,12 +37,6 @@ fn build_parity_fixture() -> PathBuf {
 
     let conn = Connection::open(&path).expect("create fixture DB");
 
-    // ------------------------------------------------------------------
-    // type_matrix — one column per interesting DuckDB type. Mirrors the
-    // logical columns from the live seeds (INT, DOUBLE, DECIMAL, TEXT, BLOB,
-    // nullable TEXT, DATE / TIME / TIMESTAMP as native types) plus
-    // DuckDB-specific HUGEINT, BOOLEAN, and LIST.
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE TABLE type_matrix (
             id         INTEGER PRIMARY KEY,
@@ -122,9 +93,6 @@ fn build_parity_fixture() -> PathBuf {
     )
     .expect("create + seed type_matrix");
 
-    // ------------------------------------------------------------------
-    // customers — PK on id, UNIQUE index on email, emoji in data
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE TABLE customers (
             id    INTEGER NOT NULL,
@@ -140,9 +108,6 @@ fn build_parity_fixture() -> PathBuf {
     )
     .expect("create + seed customers");
 
-    // ------------------------------------------------------------------
-    // orders — composite PK (customer_id, order_no), FK → customers
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE TABLE orders (
             customer_id INTEGER   NOT NULL,
@@ -159,9 +124,6 @@ fn build_parity_fixture() -> PathBuf {
     )
     .expect("create + seed orders");
 
-    // ------------------------------------------------------------------
-    // order_items — 3-col composite PK, composite FK → orders, index on sku
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE TABLE order_items (
             customer_id INTEGER       NOT NULL,
@@ -185,9 +147,6 @@ fn build_parity_fixture() -> PathBuf {
     )
     .expect("create + seed order_items");
 
-    // ------------------------------------------------------------------
-    // bulk_rows — 1 500 deterministic rows for max_rows truncation tests
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE TABLE bulk_rows AS
          SELECT CAST(range + 1 AS INTEGER) AS n,
@@ -196,9 +155,6 @@ fn build_parity_fixture() -> PathBuf {
     )
     .expect("create + seed bulk_rows");
 
-    // ------------------------------------------------------------------
-    // v_order_totals — view over orders + order_items
-    // ------------------------------------------------------------------
     conn.execute_batch(
         "CREATE VIEW v_order_totals AS
          SELECT o.customer_id,
@@ -220,8 +176,6 @@ fn cleanup(path: &PathBuf) {
     let _ = std::fs::remove_file(path);
 }
 
-/// Return the value of column `name` from `row`, panicking with a useful
-/// message if the column is absent.
 fn get_col<'a>(cols: &[String], row: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
     let idx = cols
         .iter()
@@ -229,10 +183,6 @@ fn get_col<'a>(cols: &[String], row: &'a [serde_json::Value], name: &str) -> &'a
         .unwrap_or_else(|| panic!("column '{name}' not found in {cols:?}"));
     &row[idx]
 }
-
-// ============================================================================
-// Connect
-// ============================================================================
 
 #[tokio::test]
 async fn parity_connect_valid_path() {
@@ -261,10 +211,6 @@ async fn parity_connect_nonexistent_file() {
         err.error_code()
     );
 }
-
-// ============================================================================
-// Introspect — tables
-// ============================================================================
 
 #[tokio::test]
 async fn parity_introspect_list_tables() {
@@ -310,7 +256,6 @@ async fn parity_introspect_type_matrix_columns_and_types() {
     let col_type: std::collections::HashMap<&str, &str> =
         table.columns.iter().map(|c| (c.name.as_str(), c.data_type.as_str())).collect();
 
-    // Verify native DuckDB types are reported verbatim
     assert_eq!(col_type.get("c_integer").copied(), Some("BIGINT"));
     assert_eq!(col_type.get("c_double").copied(), Some("DOUBLE"));
     assert_eq!(col_type.get("c_decimal").copied(), Some("DECIMAL(18,4)"));
@@ -322,14 +267,12 @@ async fn parity_introspect_type_matrix_columns_and_types() {
     assert_eq!(col_type.get("c_datetime").copied(), Some("TIMESTAMP"));
     assert_eq!(col_type.get("c_list").copied(), Some("INTEGER[]"));
 
-    // PK must be reported
     assert_eq!(
         table.primary_key.as_deref(),
         Some(["id".to_string()].as_slice()),
         "type_matrix PK must be [id]"
     );
 
-    // c_null_col has no NOT NULL constraint → nullable
     let null_col =
         table.columns.iter().find(|c| c.name == "c_null_col").expect("c_null_col column");
     assert!(null_col.nullable, "c_null_col must be nullable");
@@ -360,7 +303,6 @@ async fn parity_introspect_customers_pk_and_unique_index() {
         "customers PK must be [id]"
     );
 
-    // email must have a UNIQUE index
     let email_idx = table.indexes.iter().find(|i| i.columns.contains(&"email".to_string()));
     assert!(email_idx.is_some(), "expected a UNIQUE index on email; indexes: {:?}", table.indexes);
     assert!(email_idx.unwrap().unique, "email index must be unique");
@@ -422,14 +364,12 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
     .expect("TableDetails(order_items) failed");
     let IntrospectResult::TableDetails { table } = result else { panic!("Expected TableDetails") };
 
-    // 3-column composite PK
     let pk = table.primary_key.as_ref().expect("order_items must have a PK");
     assert_eq!(pk.len(), 3, "composite PK must have 3 columns; got {pk:?}");
     for col in &["customer_id", "order_no", "line_no"] {
         assert!(pk.contains(&(*col).to_string()), "composite PK must contain {col}");
     }
 
-    // Composite FK to orders
     let fk = table
         .foreign_keys
         .iter()
@@ -437,7 +377,6 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
         .expect("expected composite FK referencing orders");
     assert_eq!(fk.columns.len(), 2, "composite FK must have 2 columns; got {:?}", fk.columns);
 
-    // Index on sku
     assert!(
         table.indexes.iter().any(|i| i.columns.contains(&"sku".to_string())),
         "expected an index on sku; indexes: {:?}",
@@ -513,8 +452,6 @@ async fn parity_introspect_list_indexes_for_table() {
 
 #[tokio::test]
 async fn parity_introspect_list_schemas_and_databases() {
-    // DuckDB supports schemas (unlike SQLite) — ListSchemas and ListDatabases
-    // are first-class operations.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
 
@@ -537,7 +474,6 @@ async fn parity_introspect_list_schemas_and_databases() {
 
 #[tokio::test]
 async fn parity_introspect_stable_json_shape() {
-    // Successive introspections must produce identical JSON (determinism).
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
 
@@ -555,18 +491,12 @@ async fn parity_introspect_stable_json_shape() {
     cleanup(&path);
 }
 
-// ============================================================================
-// Query — allowed operations
-// ============================================================================
-
 #[tokio::test]
 async fn parity_query_select_type_matrix_numeric_null_blob() {
-    // Verify numeric types, emoji string, NULLs, BLOBs, HUGEINT, DECIMAL, and
-    // LIST values survive the round-trip.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let result = DuckDbEngine::execute(
+    let result = plenum::engine::execute_sql(
         &config,
         "SELECT c_integer, c_double, c_decimal, c_hugeint, c_bool, c_text, c_blob, \
                 c_null_col, c_list \
@@ -580,11 +510,9 @@ async fn parity_query_select_type_matrix_numeric_null_blob() {
     assert_eq!(qr.rows.len(), 3, "expected 3 rows");
     assert!(qr.rows_affected.is_none(), "SELECT must not set rows_affected");
 
-    // Row 1: non-null values
     let r1 = &qr.rows[0];
     assert!(get_col(&qr.columns, r1, "c_integer").is_number(), "c_integer must be a number");
     assert!(get_col(&qr.columns, r1, "c_double").is_number(), "c_double must be a number");
-    // DECIMAL and HUGEINT are stringified to preserve precision
     assert_eq!(get_col(&qr.columns, r1, "c_decimal"), &serde_json::json!("12345678.9999"));
     assert_eq!(
         get_col(&qr.columns, r1, "c_hugeint"),
@@ -593,12 +521,10 @@ async fn parity_query_select_type_matrix_numeric_null_blob() {
     assert_eq!(get_col(&qr.columns, r1, "c_bool"), &serde_json::json!(true));
     let text = get_col(&qr.columns, r1, "c_text").as_str().expect("c_text must be string");
     assert!(text.contains('🚀'), "emoji must survive round-trip; got: {text:?}");
-    // BLOB must be base64-encoded
     assert_eq!(get_col(&qr.columns, r1, "c_blob"), &serde_json::json!("3q2+7w=="));
     assert!(get_col(&qr.columns, r1, "c_null_col").is_null(), "c_null_col must be JSON null");
     assert_eq!(get_col(&qr.columns, r1, "c_list"), &serde_json::json!([1, 2, 3]));
 
-    // Row 3: all-NULL
     let r3 = &qr.rows[2];
     for col in ["c_integer", "c_double", "c_decimal", "c_hugeint", "c_text", "c_blob", "c_list"] {
         assert!(get_col(&qr.columns, r3, col).is_null(), "row-3 {col} must be null");
@@ -612,10 +538,14 @@ async fn parity_query_select_customers_emoji_survives() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let qr =
-        DuckDbEngine::execute(&config, "SELECT id, name FROM customers ORDER BY id", &[], &caps)
-            .await
-            .expect("SELECT customers failed");
+    let qr = plenum::engine::execute_sql(
+        &config,
+        "SELECT id, name FROM customers ORDER BY id",
+        &[],
+        &caps,
+    )
+    .await
+    .expect("SELECT customers failed");
     assert_eq!(qr.rows.len(), 3);
     let name2 = get_col(&qr.columns, &qr.rows[1], "name").as_str().unwrap();
     assert!(name2.contains('🌟'), "emoji in customer name must survive; got: {name2:?}");
@@ -627,7 +557,7 @@ async fn parity_query_select_view() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let result = DuckDbEngine::execute(
+    let result = plenum::engine::execute_sql(
         &config,
         "SELECT customer_id, order_no, total \
          FROM v_order_totals ORDER BY customer_id, order_no",
@@ -646,7 +576,7 @@ async fn parity_query_explain_select_allowed() {
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
     let result =
-        DuckDbEngine::execute(&config, "EXPLAIN SELECT * FROM customers", &[], &caps).await;
+        plenum::engine::execute_sql(&config, "EXPLAIN SELECT * FROM customers", &[], &caps).await;
     assert!(result.is_ok(), "EXPLAIN SELECT must be allowed: {:?}", result.err());
     assert!(!result.unwrap().rows.is_empty(), "EXPLAIN must return plan rows");
     cleanup(&path);
@@ -654,17 +584,19 @@ async fn parity_query_explain_select_allowed() {
 
 #[tokio::test]
 async fn parity_query_structured_explain() {
-    // DuckDB structured explain uses EXPLAIN (FORMAT JSON) and normalizes to
-    // the engine-stable ExplainPlanNode tree.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities {
         explain_format: Some(plenum::ExplainFormat::Structured),
         ..Capabilities::default()
     };
-    let result =
-        DuckDbEngine::execute(&config, "EXPLAIN SELECT * FROM customers WHERE id = 1", &[], &caps)
-            .await;
+    let result = plenum::engine::execute_sql(
+        &config,
+        "EXPLAIN SELECT * FROM customers WHERE id = 1",
+        &[],
+        &caps,
+    )
+    .await;
     assert!(result.is_ok(), "structured EXPLAIN failed: {:?}", result.err());
     let qr = result.unwrap();
     let plan = qr.plan.expect("structured explain must populate plan");
@@ -680,7 +612,7 @@ async fn parity_query_show_describe_summarize_allowed() {
     let caps = Capabilities::default();
 
     for sql in ["SHOW TABLES", "DESCRIBE customers", "SUMMARIZE customers"] {
-        let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+        let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await;
         assert!(result.is_ok(), "'{sql}' must be allowed: {:?}", result.err());
         assert!(!result.unwrap().rows.is_empty(), "'{sql}' must return rows");
     }
@@ -692,7 +624,8 @@ async fn parity_query_pragma_table_info_allowed() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let result = DuckDbEngine::execute(&config, "PRAGMA table_info('customers')", &[], &caps).await;
+    let result =
+        plenum::engine::execute_sql(&config, "PRAGMA table_info('customers')", &[], &caps).await;
     assert!(result.is_ok(), "PRAGMA table_info must be allowed: {:?}", result.err());
     let qr = result.unwrap();
     assert!(!qr.rows.is_empty(), "PRAGMA table_info must return column rows");
@@ -704,7 +637,7 @@ async fn parity_query_pragma_database_list_allowed() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let result = DuckDbEngine::execute(&config, "PRAGMA database_list", &[], &caps).await;
+    let result = plenum::engine::execute_sql(&config, "PRAGMA database_list", &[], &caps).await;
     assert!(result.is_ok(), "PRAGMA database_list must be allowed: {:?}", result.err());
     cleanup(&path);
 }
@@ -714,18 +647,16 @@ async fn parity_query_pragma_setter_rejected() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let result = DuckDbEngine::execute(&config, "PRAGMA memory_limit='1GB'", &[], &caps).await;
+    let result =
+        plenum::engine::execute_sql(&config, "PRAGMA memory_limit='1GB'", &[], &caps).await;
     assert!(result.is_err(), "setter PRAGMA must be rejected");
     assert_eq!(result.unwrap_err().error_code(), "CAPABILITY_VIOLATION");
     cleanup(&path);
 }
 
-/// Verify that a transaction control statement is NOT rejected as a
-/// `CAPABILITY_VIOLATION` by the Plenum capability checker.  `DuckDB`-level
-/// errors (e.g. "no transaction is active" on ROLLBACK without BEGIN) are
-/// acceptable here; only `CAPABILITY_VIOLATION` is forbidden.
+/// The engine itself may still reject the statement, e.g. `ROLLBACK` with no transaction.
 async fn assert_not_capability_violation(config: &ConnectionConfig, sql: &str) {
-    let result = DuckDbEngine::execute(config, sql, &[], &Capabilities::default()).await;
+    let result = plenum::engine::execute_sql(config, sql, &[], &Capabilities::default()).await;
     if let Err(ref err) = result {
         assert_ne!(
             err.error_code(),
@@ -740,7 +671,7 @@ async fn assert_not_capability_violation(config: &ConnectionConfig, sql: &str) {
 async fn parity_query_transaction_begin_not_capability_violation() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result = DuckDbEngine::execute(&config, "BEGIN", &[], &Capabilities::default()).await;
+    let result = plenum::engine::execute_sql(&config, "BEGIN", &[], &Capabilities::default()).await;
     assert!(
         result.is_ok(),
         "BEGIN must succeed on a read-only DuckDB connection: {:?}",
@@ -758,13 +689,6 @@ async fn parity_query_transaction_control_not_capability_violations() {
     cleanup(&path);
 }
 
-// ============================================================================
-// Query — denied (CAPABILITY_VIOLATION)
-// ============================================================================
-
-/// Assert that `denied_sql` is rejected with `CAPABILITY_VIOLATION` and that
-/// a follow-up `verify_sql` returns exactly `expected_rows`, proving the DB
-/// was not mutated.
 async fn assert_capability_violation_and_state_unchanged(
     config: &ConnectionConfig,
     denied_sql: &str,
@@ -773,7 +697,7 @@ async fn assert_capability_violation_and_state_unchanged(
 ) {
     let caps = Capabilities::default();
 
-    let err_result = DuckDbEngine::execute(config, denied_sql, &[], &caps).await;
+    let err_result = plenum::engine::execute_sql(config, denied_sql, &[], &caps).await;
     assert!(err_result.is_err(), "expected an error for: {denied_sql}");
     let err = err_result.unwrap_err();
     assert_eq!(
@@ -783,8 +707,7 @@ async fn assert_capability_violation_and_state_unchanged(
         err.error_code()
     );
 
-    // Re-query to prove state is unchanged
-    let verify = DuckDbEngine::execute(config, verify_sql, &[], &caps)
+    let verify = plenum::engine::execute_sql(config, verify_sql, &[], &caps)
         .await
         .unwrap_or_else(|e| panic!("verify SELECT failed after denied write: {e:?}"));
     assert_eq!(
@@ -820,8 +743,7 @@ async fn parity_denied_update_capability_violation() {
         1,
     )
     .await;
-    // Double-check the actual value was not changed
-    let qr = DuckDbEngine::execute(
+    let qr = plenum::engine::execute_sql(
         &config,
         "SELECT name FROM customers WHERE id = 1",
         &[],
@@ -895,8 +817,6 @@ async fn parity_denied_alter_capability_violation() {
 
 #[tokio::test]
 async fn parity_denied_copy_and_attach_capability_violation() {
-    // DuckDB-specific write/escape surfaces: COPY writes to the filesystem,
-    // ATTACH mutates catalog state, INSTALL/LOAD pull in extensions.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
@@ -909,7 +829,7 @@ async fn parity_denied_copy_and_attach_capability_violation() {
         "LOAD httpfs",
         "EXPORT DATABASE '/tmp/plenum_parity_leak'",
     ] {
-        let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+        let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await;
         assert!(result.is_err(), "'{sql}' must be rejected");
         assert_eq!(
             result.unwrap_err().error_code(),
@@ -920,23 +840,21 @@ async fn parity_denied_copy_and_attach_capability_violation() {
     cleanup(&path);
 }
 
-// ============================================================================
-// Safety — max_rows truncation and timeout_ms
-// ============================================================================
-
 #[tokio::test]
 async fn parity_safety_max_rows_truncates_bulk_table() {
-    // bulk_rows has 1 500 rows; max_rows=100 must truncate and set the flag.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities { max_rows: Some(100), ..Capabilities::default() };
-    let qr =
-        DuckDbEngine::execute(&config, "SELECT n, label FROM bulk_rows ORDER BY n", &[], &caps)
-            .await
-            .expect("SELECT bulk_rows failed");
+    let qr = plenum::engine::execute_sql(
+        &config,
+        "SELECT n, label FROM bulk_rows ORDER BY n",
+        &[],
+        &caps,
+    )
+    .await
+    .expect("SELECT bulk_rows failed");
     assert_eq!(qr.rows.len(), 100, "max_rows=100 must limit result to 100 rows");
     assert!(qr.rows_truncated, "rows_truncated must be true when max_rows fires");
-    // Verify ordering: first row is n=1
     assert_eq!(qr.rows[0][0], serde_json::json!(1), "first row must be n=1");
     cleanup(&path);
 }
@@ -946,7 +864,7 @@ async fn parity_safety_rows_returned_matches_max_rows() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities { max_rows: Some(50), ..Capabilities::default() };
-    let qr = DuckDbEngine::execute(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
+    let qr = plenum::engine::execute_sql(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
         .await
         .expect("SELECT bulk_rows failed");
     assert_eq!(qr.rows.len(), 50, "rows returned must equal max_rows when truncated");
@@ -959,7 +877,7 @@ async fn parity_safety_no_truncation_when_under_max_rows() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities { max_rows: Some(5000), ..Capabilities::default() };
-    let qr = DuckDbEngine::execute(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
+    let qr = plenum::engine::execute_sql(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
         .await
         .expect("SELECT bulk_rows failed");
     assert_eq!(qr.rows.len(), 1500, "all 1500 rows must be returned when max_rows=5000");
@@ -972,7 +890,7 @@ async fn parity_safety_offset_pagination() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities { max_rows: Some(10), offset: Some(100), ..Capabilities::default() };
-    let qr = DuckDbEngine::execute(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
+    let qr = plenum::engine::execute_sql(&config, "SELECT n FROM bulk_rows ORDER BY n", &[], &caps)
         .await
         .expect("SELECT bulk_rows failed");
     assert_eq!(qr.rows.len(), 10, "offset+max_rows must return one page");
@@ -982,25 +900,22 @@ async fn parity_safety_offset_pagination() {
 
 #[tokio::test]
 async fn parity_safety_timeout_ms_completes_fast_query() {
-    // A simple query must finish well within a 5 s window.
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities { timeout_ms: Some(5000), ..Capabilities::default() };
-    let result = DuckDbEngine::execute(&config, "SELECT count(*) FROM customers", &[], &caps).await;
+    let result =
+        plenum::engine::execute_sql(&config, "SELECT count(*) FROM customers", &[], &caps).await;
     assert!(result.is_ok(), "fast query must complete within 5 s timeout: {:?}", result.err());
     cleanup(&path);
 }
 
 #[tokio::test]
 async fn parity_safety_timeout_ms_interrupts_long_query() {
-    // A large cross-join aggregate takes many seconds. With timeout_ms=50 the
-    // interrupt thread fires mid-execution, causing DuckDB to return an
-    // INTERRUPT error → QUERY_TIMEOUT. Uses :memory: — no fixture file needed.
     let config = ConnectionConfig::duckdb(":memory:".into());
     let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
     let sql = "SELECT max(a.range * b.range + a.range) \
                FROM range(200000) a, range(200000) b";
-    let result = DuckDbEngine::execute(&config, sql, &[], &caps).await;
+    let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await;
     assert!(result.is_err(), "long-running query must be interrupted by timeout");
     assert_eq!(
         result.unwrap_err().error_code(),
@@ -1009,16 +924,12 @@ async fn parity_safety_timeout_ms_interrupts_long_query() {
     );
 }
 
-// ============================================================================
-// Envelope — JSON shape and determinism
-// ============================================================================
-
 #[tokio::test]
 async fn parity_envelope_query_result_json_shape() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
-    let qr = DuckDbEngine::execute(
+    let qr = plenum::engine::execute_sql(
         &config,
         "SELECT id, name FROM customers ORDER BY id LIMIT 1",
         &[],
@@ -1057,27 +968,152 @@ async fn parity_envelope_introspect_result_json_shape() {
 
 #[tokio::test]
 async fn parity_envelope_deterministic_excluding_execution_ms() {
-    // Identical queries must produce identical row data (execution_ms is timing, excluded).
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
     let caps = Capabilities::default();
     let sql = "SELECT id, name, email FROM customers ORDER BY id";
 
-    let r1 = DuckDbEngine::execute(&config, sql, &[], &caps).await.expect("execute 1");
-    let r2 = DuckDbEngine::execute(&config, sql, &[], &caps).await.expect("execute 2");
+    let r1 = plenum::engine::execute_sql(&config, sql, &[], &caps).await.expect("execute 1");
+    let r2 = plenum::engine::execute_sql(&config, sql, &[], &caps).await.expect("execute 2");
 
     assert_eq!(r1.columns, r2.columns, "columns must be identical");
     assert_eq!(r1.rows, r2.rows, "rows must be identical");
     assert_eq!(r1.rows_truncated, r2.rows_truncated, "rows_truncated must be identical");
-    // execution_ms is timing and intentionally excluded from the comparison
     cleanup(&path);
 }
 
 #[tokio::test]
 async fn parity_envelope_error_has_code_and_message() {
-    // Errors must expose a non-empty error_code and message.
     let config = ConnectionConfig::duckdb(PathBuf::from("/does/not/exist.duckdb"));
     let err = DuckDbEngine::validate_connection(&config).await.unwrap_err();
     assert!(!err.error_code().is_empty(), "error must have a non-empty error_code");
     assert!(!err.message().is_empty(), "error must have a non-empty message");
+}
+
+fn seeded_db(tag: &str, seed: &str) -> (PathBuf, ConnectionConfig) {
+    let path = fixture_path(tag);
+    duckdb::Connection::open(&path)
+        .expect("create fixture DB")
+        .execute_batch(seed)
+        .expect("seed fixture DB");
+    let config = ConnectionConfig::duckdb(path.clone());
+    (path, config)
+}
+
+async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableInfo {
+    let operation =
+        IntrospectOperation::TableDetails { name: name.to_string(), fields: TableFields::all() };
+    let IntrospectResult::TableDetails { table } =
+        DuckDbEngine::introspect(config, &operation, None, None).await.expect("TableDetails")
+    else {
+        panic!("Expected TableDetails variant");
+    };
+    table
+}
+
+const HOSTILE_NAMES: [&str; 7] =
+    ["order", "two words", "a, b", "it's", "say \"hi\"", " padded ", "x); SELECT 1; -- \"' ]`"];
+
+#[tokio::test]
+async fn introspect_reports_hostile_table_column_and_view_names_exactly() {
+    for name in HOSTILE_NAMES {
+        let quoted = name.replace('"', "\"\"");
+        let (path, config) = seeded_db(
+            "hostile",
+            &format!(
+                "CREATE TABLE \"{quoted}\" (\"{quoted}\" INTEGER PRIMARY KEY);
+                 CREATE TABLE child (\"c {quoted}\" INTEGER,
+                     FOREIGN KEY (\"c {quoted}\") REFERENCES \"{quoted}\"(\"{quoted}\"));
+                 CREATE VIEW \"v {quoted}\" AS SELECT \"{quoted}\" FROM \"{quoted}\";"
+            ),
+        );
+
+        let table = table_details(&config, name).await;
+        assert_eq!(table.columns[0].name, name);
+        assert_eq!(table.primary_key, Some(vec![name.to_string()]));
+
+        let foreign_key = &table_details(&config, "child").await.foreign_keys[0];
+        assert_eq!(foreign_key.columns, [format!("c {name}")]);
+        assert_eq!(foreign_key.referenced_table, name);
+        assert_eq!(foreign_key.referenced_columns, [name]);
+
+        let operation = IntrospectOperation::ViewDetails { name: format!("v {name}") };
+        let IntrospectResult::ViewDetails { view } =
+            DuckDbEngine::introspect(&config, &operation, None, None).await.expect("ViewDetails")
+        else {
+            panic!("Expected ViewDetails variant");
+        };
+        assert_eq!(view.columns[0].name, name);
+        cleanup(&path);
+    }
+}
+
+#[tokio::test]
+async fn index_columns_survive_hostile_names_and_expressions() {
+    let columns = HOSTILE_NAMES.map(|name| format!("\"{}\"", name.replace('"', "\"\"")));
+    let definitions = columns.each_ref().map(|column| format!("{column} VARCHAR")).join(", ");
+    let indexes = columns
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("CREATE INDEX ix_{i} ON t(plain, {column});"))
+        .collect::<Vec<_>>()
+        .concat();
+    let (path, config) = seeded_db(
+        "index_columns",
+        &format!("CREATE TABLE t (plain VARCHAR, {definitions}); {indexes}"),
+    );
+    let mut listed = table_details(&config, "t").await.indexes;
+    listed.sort_by(|a, b| a.name.cmp(&b.name));
+    for (index, name) in listed.iter().zip(HOSTILE_NAMES) {
+        assert_eq!(index.columns, ["plain", name], "index {}", index.name);
+    }
+    assert_eq!(listed.len(), HOSTILE_NAMES.len());
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn error_text_quoting_the_word_interrupt_is_not_a_timeout() {
+    let config = ConnectionConfig::duckdb(":memory:".into());
+    let sql = "SELECT CAST(v AS INTEGER) FROM (SELECT 'interrupt' || range AS v FROM range(1))";
+    let result = plenum::engine::execute_sql(&config, sql, &[], &Capabilities::default()).await;
+    assert_eq!(result.expect_err("cast must fail").error_code(), "QUERY_FAILED");
+}
+
+#[tokio::test]
+async fn huge_timeout_does_not_panic() {
+    let config = ConnectionConfig::duckdb(":memory:".into());
+    let caps = Capabilities { timeout_ms: Some(u64::MAX), ..Capabilities::default() };
+    let result = plenum::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
+    assert_eq!(result.expect("query").rows.len(), 1);
+}
+
+#[test]
+fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
+    let sql = "SELECT max(a.range * b.range + a.range) FROM range(2000000) a, range(2000000) b";
+    for timeout_ms in [0, 1].repeat(20) {
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let config = ConnectionConfig::duckdb(":memory:".into());
+            let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
+            let runtime = tokio::runtime::Runtime::new().expect("runtime");
+            let _ =
+                done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)));
+        });
+        let result = outcome
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("timeout of {timeout_ms} ms was lost: {e}"));
+        assert_eq!(result.expect_err("endless query").error_code(), "QUERY_TIMEOUT");
+    }
+}
+
+#[tokio::test]
+async fn expression_index_lists_each_expression_whole() {
+    let (path, config) = seeded_db(
+        "expr_index",
+        "CREATE TABLE t (a VARCHAR, b VARCHAR);
+         CREATE INDEX ix ON t(lower(a), concat(a, ',', b), b);",
+    );
+    let indexes = table_details(&config, "t").await.indexes;
+    assert_eq!(indexes[0].columns, ["(lower(a))", "(concat(a, ',', b))", "b"]);
+    cleanup(&path);
 }

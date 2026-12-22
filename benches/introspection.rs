@@ -1,12 +1,17 @@
-//! Schema Introspection Performance Benchmarks
-//!
-//! Benchmarks for database schema introspection operations.
-//! These benchmarks measure the performance of:
-//! - Table discovery
-//! - Column introspection
-//! - Primary key detection
-//! - Foreign key detection
-//! - Index introspection
+//! Cost of schema introspection.
+
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use plenum::{ConnectionConfig, DatabaseEngine};
@@ -16,7 +21,6 @@ use plenum::engine::sqlite::SqliteEngine;
 
 #[cfg(feature = "sqlite")]
 fn bench_sqlite_introspection_simple(c: &mut Criterion) {
-    // Create a test database with a single table
     let temp_file = std::env::temp_dir().join("bench_introspect_simple.db");
     let _ = std::fs::remove_file(&temp_file);
 
@@ -36,7 +40,6 @@ fn bench_sqlite_introspection_simple(c: &mut Criterion) {
 
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_introspect_single_table", |b| {
@@ -53,13 +56,11 @@ fn bench_sqlite_introspection_simple(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
 #[cfg(feature = "sqlite")]
 fn bench_sqlite_introspection_complex(c: &mut Criterion) {
-    // Create a test database with multiple tables, foreign keys, and indexes
     let temp_file = std::env::temp_dir().join("bench_introspect_complex.db");
     let _ = std::fs::remove_file(&temp_file);
 
@@ -67,7 +68,6 @@ fn bench_sqlite_introspection_complex(c: &mut Criterion) {
         use rusqlite::Connection;
         let conn = Connection::open(&temp_file).expect("Failed to create database");
 
-        // Create multiple tables with relationships
         conn.execute(
             "CREATE TABLE users (
                 id INTEGER PRIMARY KEY,
@@ -103,7 +103,6 @@ fn bench_sqlite_introspection_complex(c: &mut Criterion) {
         )
         .expect("Failed to create comments table");
 
-        // Create indexes
         conn.execute("CREATE INDEX idx_posts_user_id ON posts(user_id)", [])
             .expect("Failed to create index");
         conn.execute("CREATE INDEX idx_comments_post_id ON comments(post_id)", [])
@@ -112,7 +111,6 @@ fn bench_sqlite_introspection_complex(c: &mut Criterion) {
 
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_introspect_multiple_tables", |b| {
@@ -129,7 +127,6 @@ fn bench_sqlite_introspection_complex(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 

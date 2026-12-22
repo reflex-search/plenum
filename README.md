@@ -2,7 +2,7 @@
 
 **Agent-first database control CLI with least-privilege execution**
 
-Plenum is a lightweight, deterministic database control tool designed specifically for autonomous AI coding agents. It provides a constrained, safe execution surface for database operations with read-only defaults and explicit capability requirements.
+Plenum is a lightweight, deterministic database control tool designed specifically for autonomous AI coding agents. It lets an agent read a database and its schema, and refuses SQL that could write.
 
 > **This is not a human-oriented database client.** If you're looking for a tool with interactive shells, autocomplete, or pretty-printed output, Plenum is not for you.
 
@@ -20,7 +20,7 @@ Plenum is exposed via a local MCP (Model Context Protocol) server, making it sea
 
 - **Agent-First Design**: JSON-only output, no interactive UX, deterministic behavior
 - **Vendor-Specific SQL**: No query abstraction layer - PostgreSQL SQL ≠ MySQL SQL ≠ SQLite SQL ≠ DuckDB SQL
-- **Strictly Read-Only**: All write and DDL operations are rejected - guaranteed safe for AI agents
+- **Strictly Read-Only**: SQL that could write is refused, with no flag to allow it. Use it with a [database user that cannot write](SECURITY.md)
 - **Stateless Execution**: No persistent connections, no caching, no implicit state
 - **Four Database Engines**: PostgreSQL, MySQL, SQLite, and DuckDB support (first-class, equally constrained)
 
@@ -29,7 +29,7 @@ Plenum is exposed via a local MCP (Model Context Protocol) server, making it sea
 ### From Source
 
 ```bash
-git clone https://github.com/yourusername/plenum.git
+git clone https://github.com/reflex-search/plenum.git
 cd plenum
 cargo build --release
 ./target/release/plenum --help
@@ -37,7 +37,7 @@ cargo build --release
 
 ### System Requirements
 
-- Rust 1.70 or later
+- Rust 1.89 or later
 - Supported platforms: Linux, macOS, Windows
 
 ## Zero to Query
@@ -59,7 +59,7 @@ plenum connect --name dev --engine postgres \
 
 ```bash
 plenum query --sql "SELECT COUNT(*) FROM users"
-# => {"ok":true,"engine":"postgres","command":"query","data":{"rows":[{"count":42}]},"meta":{...}}
+# => {"ok":true,"engine":"postgres","command":"query","data":{"columns":["count"],"rows":[[42]],...},"meta":{...}}
 ```
 
 Plenum resolves the `dev` connection automatically from `.plenum/config.json` because it is the default for this project directory.
@@ -218,14 +218,15 @@ Inspect database schema and return structured JSON.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dsn <DSN>` | — | One-off connection URL (mutually exclusive with `--name` and explicit flags). Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `sqlite:`, `duckdb:` |
-| `--name <NAME>` | `"default"` | Named connection from the saved registry |
+| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `sqlite:`, `duckdb:` |
+| `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
 | `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `--host <HOST>` | — | Host override |
-| `--port <PORT>` | — | Port override |
+| `--host <HOST>` | — | Host override. Needs a password flag too: a saved password is never sent to another server |
+| `--port <PORT>` | — | Port override. Needs a password flag too |
 | `--user <USER>` | — | Username override |
 | `--password <PASSWORD>` | — | Password override |
+| `--password-env <VAR>`, `--password-command <CMD>`, `--keychain-service` with `--keychain-account` | — | Password by reference, as in `connect` |
 | `--database <DATABASE>` | — | Database override |
 | `--file <FILE>` | — | SQLite/DuckDB file override |
 | `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql) |
@@ -234,6 +235,8 @@ Inspect database schema and return structured JSON.
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (pair with `--ssl-cert`) |
 
 #### Operation flags
+
+Give exactly one operation.
 
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -261,14 +264,17 @@ Inspect database schema and return structured JSON.
 #### Examples
 
 ```bash
-# Full schema introspection using the default saved connection
-plenum introspect --name prod
+# List the tables of a saved connection
+plenum introspect --name prod --list-tables
 
 # One-off introspection via DSN (no saved config needed)
-plenum introspect --dsn "postgres://user:pass@localhost/mydb"
+plenum introspect --dsn "postgres://user:pass@localhost/mydb" --list-tables
 
-# List all databases on a server
-plenum introspect --name dev --list-databases
+# List all databases on a server. The connection was saved with --database "*"
+plenum introspect --name server --list-databases
+
+# Then look inside one of them
+plenum introspect --name server --target-database app --list-tables
 
 # List all schemas (PostgreSQL)
 plenum introspect --name prod --list-schemas
@@ -325,12 +331,16 @@ plenum query --name prod --sql "
 " --max-rows 50
 ```
 
+Useful flags: `--param` binds one value to the next placeholder (repeat it), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+
 **Read-Only Enforcement:**
 - ✅ SELECT queries are permitted
 - ✅ SHOW, DESCRIBE, PRAGMA statements are permitted
 - ✅ EXPLAIN queries are permitted
 - ❌ INSERT, UPDATE, DELETE operations are **rejected**
 - ❌ CREATE, DROP, ALTER operations are **rejected**
+- ❌ Row locks (`FOR UPDATE`), `nextval` and functions with side effects are **rejected**
+- ❌ SQL whose meaning depends on a server setting is **rejected**. Write a quote inside text as `''`, not `\'`
 
 **For write operations:** Plenum will reject the query with a helpful error message. Construct the SQL and present it to the user for manual execution.
 
@@ -360,7 +370,7 @@ All commands output structured JSON to stdout:
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
   }
 }
 ```
@@ -392,9 +402,10 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
 
 | Code | Description | When It Occurs |
 |------|-------------|----------------|
-| `CAPABILITY_VIOLATION` | Operation blocked - Plenum is read-only | Attempting any write or DDL operations (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, etc.) |
+| `CAPABILITY_VIOLATION` | Operation blocked - Plenum is read-only | The SQL could write, locks rows, has side effects, or does not start with a known read statement |
 | `CONNECTION_FAILED` | Database connection failed | Invalid credentials, unreachable host, or database doesn't exist |
-| `QUERY_FAILED` | Query execution failed | SQL syntax errors, missing tables/columns, constraint violations |
+| `QUERY_TIMEOUT` | Query stopped at `timeout_ms` | The query ran longer than allowed |
+| `QUERY_FAILED` | Query execution failed | SQL syntax errors, missing tables or columns |
 | `INVALID_INPUT` | Malformed input or missing parameters | Missing required flags, invalid engine type, etc. |
 | `ENGINE_ERROR` | Engine-specific database error | Database-specific errors wrapped for consistency |
 | `CONFIG_ERROR` | Configuration file or connection registry error | Missing config file, invalid JSON, connection name not found |
@@ -407,7 +418,7 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
   }
 }
 ```
@@ -416,6 +427,8 @@ Agents should:
 1. Check `ok` field first (true = success, false = error)
 2. Match on `error.code` for programmatic handling
 3. Use `error.message` for logging/debugging (agent-appropriate, no sensitive data)
+
+Mistakes in the flags also return a JSON envelope on stdout, with exit code 2. Other failures exit with code 1.
 
 ## MCP Integration
 
@@ -448,7 +461,9 @@ When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connec
 
 ### MCP tools
 
-Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and take precedence over the binding set at server start.
+Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and take precedence over the binding set at server start. An unknown argument is an error.
+
+A failed call returns JSON-RPC error `-32603` with Plenum's code in `error.data.code`, for example `CAPABILITY_VIOLATION`.
 
 #### `connect` tool
 
@@ -475,7 +490,7 @@ Retrieves schema information. Accepts the same credential-reference fields (`pas
 
 #### `query` tool
 
-Executes a constrained, read-only SQL query. Accepts the same credential-reference fields as `introspect`.
+Executes a constrained, read-only SQL query. Accepts the same credential-reference fields as `introspect`. Bind user-supplied values with `params`, and page large results with `max_rows` and `offset`.
 
 ## Architecture
 
@@ -483,11 +498,11 @@ Plenum is built around strict architectural principles:
 
 ### Core Principles
 
-The five core invariants governing all design decisions are defined in [CLAUDE.md](CLAUDE.md).
+[CLAUDE.md](CLAUDE.md) holds the rules, and [ARCHITECTURE.md](ARCHITECTURE.md) the design.
 
 ### Security Model
 
-Plenum's security boundary is **strict read-only enforcement**, not SQL validation. For the full security model — what Plenum enforces, agent responsibilities, and what falls outside Plenum's scope — see [CLAUDE.md](CLAUDE.md).
+Plenum's security boundary is **strict read-only enforcement**, not SQL validation. [SECURITY.md](SECURITY.md) states what it stops, what it cannot see and how to set up the database user.
 
 #### Credential Security
 
@@ -497,7 +512,7 @@ Credentials are stored as **plaintext JSON** in config files:
 
 **Recommendations:**
 - Use `password_env` for production (environment variables)
-- Secure config files with OS-level permissions (`chmod 600`)
+- Restrict local config files that hold a password (`chmod 600`). New global ones already are
 - Avoid `--password` CLI flag (visible in process listings)
 
 #### Credential Sourcing Safety Rules
@@ -508,12 +523,6 @@ Plenum's credential sourcing is deterministic and reference-based. These rules h
 2. **No ambient pickup** — `--dsn-env` reads exactly the one env var you name. Plenum never scans `DATABASE_URL`, `PGPASSWORD`, or any other ambient variable on its own.
 3. **No scanning** — Plenum reads only the two fixed config file paths (`.plenum/config.json` and `~/.config/plenum/connections.json`). No directory walking, no inference from arbitrary paths.
 4. **Deterministic resolution** — Given the same `--project-path`, `--name`, and env vars, the same connection is always resolved. The precedence order is: explicit CLI flags → local config → global config → structured error.
-
-#### Security Reporting
-
-For detailed security documentation, threat model, and vulnerability reporting, see **[SECURITY.md](SECURITY.md)**.
-
-To report security vulnerabilities, create a GitHub issue with the `security` label.
 
 ### Database Drivers
 
@@ -529,7 +538,7 @@ This ensures maximum isolation between engines and preserves vendor-specific beh
 
 ```bash
 # Clone repository
-git clone https://github.com/yourusername/plenum.git
+git clone https://github.com/reflex-search/plenum.git
 cd plenum
 
 # Build
@@ -550,74 +559,14 @@ cargo install --path .
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development guidelines.
 
-### Project Structure
-
-```
-plenum/
-├── src/
-│   ├── lib.rs           # Library API for CLI and MCP
-│   ├── main.rs          # CLI entry point
-│   ├── bin/
-│   │   └── generate_schemas.rs  # Schema generation binary
-│   ├── engine/          # Database engine implementations
-│   ├── capability/      # Capability validation
-│   ├── config/          # Configuration management
-│   ├── output/          # JSON output envelopes
-│   └── error/           # Error handling
-├── schemas/             # JSON Schema files (generated, checked in)
-│   ├── error_envelope.json
-│   ├── connect_success.json
-│   ├── introspect_success.json
-│   └── query_success.json
-├── tests/
-│   ├── schema_drift.rs  # Fails if schemas diverge from types
-│   └── ...
-├── CLAUDE.md            # Canonical agent rules, invariants, and non-negotiable requirements
-├── PROJECT_PLAN.md      # Implementation roadmap
-├── RESEARCH.md          # Design decisions and rationale
-└── PROBLEMS.md          # Resolved architectural issues
-```
-
 ## Documentation
 
-- [CLAUDE.md](CLAUDE.md) - **Canonical** agent rules, core invariants, and non-negotiable requirements
-- [ARCHITECTURE.md](ARCHITECTURE.md) - Internal design, module structure, data flow, and design rationale
+- [CLAUDE.md](CLAUDE.md) - Rules for contributing agents
+- [ARCHITECTURE.md](ARCHITECTURE.md) - Internal design
 - [CONTRIBUTING.md](CONTRIBUTING.md) - Development guidelines
 - [SECURITY.md](SECURITY.md) - Security model, threat analysis, and vulnerability reporting
-- [PROJECT_PLAN.md](PROJECT_PLAN.md) - Complete implementation roadmap
-- [RESEARCH.md](RESEARCH.md) - Design decisions, rationale, and research
-- [PROBLEMS.md](PROBLEMS.md) - Architectural issues and resolutions
-
-## Roadmap
-
-Plenum has completed **Phase 8: Security Audit** and is actively progressing through **Phase 9: Release Preparation**.
-
-**Completed phases:**
-- Phase 0: Project Foundation ✅
-- Phase 1: Core Architecture ✅
-- Phase 2: CLI Foundation ✅
-- Phase 3: SQLite Engine ✅
-- Phase 4: PostgreSQL Engine ✅
-- Phase 5: MySQL Engine ✅
-- Phase 6: Integration & Polish ✅
-- Phase 7: MCP Server ✅
-- Phase 8: Security Audit ✅
-
-**Phase 9: Release Preparation — In Progress**
-
-Key deliverables shipped in this phase:
-
-| Area | Status | Details |
-|------|--------|---------|
-| Live test infrastructure | ✅ Done | Docker Compose harness, vendor seeds, `test-live.sh`; MySQL 8.0/8.4 and PostgreSQL 16 matrices ([REF-275](/REF/issues/REF-275), [REF-276](/REF/issues/REF-276), [REF-277](/REF/issues/REF-277), [REF-278](/REF/issues/REF-278), [REF-279](/REF/issues/REF-279)) |
-| Output schema versioning | ✅ Done | JSON Schemas (Draft 7) for all envelopes; schema-drift CI gate ([REF-265](/REF/issues/REF-265)) |
-| Introspect enhancements | ✅ Done | Column comments, row estimates, `--diff-against` schema diff ([REF-263](/REF/issues/REF-263), [REF-281](/REF/issues/REF-281)) |
-| Connection improvements | ✅ Done | `--dsn`, `--list`, `--test`, `password_command`, `keychain_entry` ([REF-267](/REF/issues/REF-267)–[REF-272](/REF/issues/REF-272)) |
-| Query safety | ✅ Done | `max_bytes` byte-budget guard, session-level driver read-only enforcement ([REF-261](/REF/issues/REF-261), [REF-269](/REF/issues/REF-269)) |
-| Security hardening | ✅ Done | CTE DML bypass rejection, SQLite PRAGMA allowlist tightened ([REF-41](/REF/issues/REF-41), [REF-44](/REF/issues/REF-44)) |
-| Versioned release | ⏳ Pending | crates.io and npm publish |
-
-See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the full implementation roadmap and [CHANGELOG.md](CHANGELOG.md) for a categorized history of all changes.
+- [CHANGELOG.md](CHANGELOG.md) - What changed
+- [PROJECT_PLAN.md](PROJECT_PLAN.md), [RESEARCH.md](RESEARCH.md), [PROBLEMS.md](PROBLEMS.md) - Planning notes from the first version, kept for history. They do not describe the current code
 
 ## Contributing
 

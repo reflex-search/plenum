@@ -1,75 +1,22 @@
-//! Schema diff computation
-//!
-//! Computes a structural diff between two databases by calling existing `DatabaseEngine::introspect`
-//! operations on each connection independently. No engine-specific SQL is added here — all data
-//! comes from the standard suite of `IntrospectOperation` calls.
+//! Structural diff of two schemas, computed from ordinary introspection of each side.
 
 use std::collections::BTreeMap;
 
 use crate::engine::{
-    ColumnChange, ColumnInfo, ConnectionConfig, DatabaseEngine, DatabaseType, DefinitionChange,
-    ForeignKeyInfo, IndexInfo, IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff,
-    TableDiff, TableFields, TableInfo, ViewDiff, ViewInfo,
+    ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, IntrospectOperation,
+    IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableFields, TableInfo, ViewDiff,
+    ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
-#[cfg(feature = "duckdb")]
-use crate::engine::duckdb::DuckDbEngine;
-#[cfg(feature = "mysql")]
-use crate::engine::mysql::MySqlEngine;
-#[cfg(feature = "postgres")]
-use crate::engine::postgres::PostgresEngine;
-#[cfg(feature = "sqlite")]
-use crate::engine::sqlite::SqliteEngine;
-
-/// Dispatch an introspect operation to the appropriate engine.
-async fn engine_introspect(
-    config: &ConnectionConfig,
-    operation: &IntrospectOperation,
-    database: Option<&str>,
-    schema: Option<&str>,
-) -> Result<IntrospectResult> {
-    match config.engine {
-        #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => SqliteEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "sqlite"))]
-        DatabaseType::SQLite => Err(PlenumError::invalid_input(
-            "SQLite engine not enabled. Build with --features sqlite.",
-        )),
-
-        #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => {
-            PostgresEngine::introspect(config, operation, database, schema).await
-        }
-        #[cfg(not(feature = "postgres"))]
-        DatabaseType::Postgres => Err(PlenumError::invalid_input(
-            "PostgreSQL engine not enabled. Build with --features postgres.",
-        )),
-
-        #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => MySqlEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "mysql"))]
-        DatabaseType::MySQL => Err(PlenumError::invalid_input(
-            "MySQL engine not enabled. Build with --features mysql.",
-        )),
-
-        #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => DuckDbEngine::introspect(config, operation, database, schema).await,
-        #[cfg(not(feature = "duckdb"))]
-        DatabaseType::DuckDB => Err(PlenumError::invalid_input(
-            "DuckDB engine not enabled. Build with --features duckdb.",
-        )),
-    }
-}
-
-/// Gather all tables with full details visible to a connection.
 async fn gather_tables(
     config: &ConnectionConfig,
     database: Option<&str>,
     schema: Option<&str>,
 ) -> Result<Vec<TableInfo>> {
     let list =
-        engine_introspect(config, &IntrospectOperation::ListTables, database, schema).await?;
+        crate::engine::introspect(config, &IntrospectOperation::ListTables, database, schema)
+            .await?;
     let IntrospectResult::TableList { tables: names } = list else {
         return Err(PlenumError::engine_error(
             config.engine.as_str(),
@@ -81,7 +28,7 @@ async fn gather_tables(
     for name in names {
         let op =
             IntrospectOperation::TableDetails { name: name.clone(), fields: TableFields::all() };
-        let detail = engine_introspect(config, &op, database, schema).await?;
+        let detail = crate::engine::introspect(config, &op, database, schema).await?;
         match detail {
             IntrospectResult::TableDetails { table } => tables.push(table),
             _ => {
@@ -95,13 +42,13 @@ async fn gather_tables(
     Ok(tables)
 }
 
-/// Gather all views with full details visible to a connection.
 async fn gather_views(
     config: &ConnectionConfig,
     database: Option<&str>,
     schema: Option<&str>,
 ) -> Result<Vec<ViewInfo>> {
-    let list = engine_introspect(config, &IntrospectOperation::ListViews, database, schema).await?;
+    let list = crate::engine::introspect(config, &IntrospectOperation::ListViews, database, schema)
+        .await?;
     let IntrospectResult::ViewList { views: names } = list else {
         return Err(PlenumError::engine_error(
             config.engine.as_str(),
@@ -112,7 +59,7 @@ async fn gather_views(
     let mut views = Vec::with_capacity(names.len());
     for name in names {
         let op = IntrospectOperation::ViewDetails { name: name.clone() };
-        let detail = engine_introspect(config, &op, database, schema).await?;
+        let detail = crate::engine::introspect(config, &op, database, schema).await?;
         match detail {
             IntrospectResult::ViewDetails { view } => views.push(view),
             _ => {
@@ -126,14 +73,8 @@ async fn gather_views(
     Ok(views)
 }
 
-/// Compute the structural diff between two database schemas.
-///
-/// Both connections are opened, introspected, and closed independently (stateless).
-/// The diff is deterministic: all arrays are sorted alphabetically by name.
-///
-/// "added" means present in `target` but not `base`.
-/// "removed" means present in `base` but not `target`.
-pub async fn compute_schema_diff(
+/// "Added" means present in `target` but not `base`. Every array is sorted by name.
+pub(super) async fn compute_schema_diff(
     base: &ConnectionConfig,
     target: &ConnectionConfig,
     database: Option<&str>,
@@ -214,9 +155,10 @@ fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
         diff_columns(&base.columns, &target.columns);
     let primary_key_changed =
         diff_primary_key(base.primary_key.as_deref(), target.primary_key.as_deref());
-    let (indexes_added, indexes_removed) = diff_indexes(&base.indexes, &target.indexes);
+    let (indexes_added, indexes_removed) =
+        added_and_removed(&base.indexes, &target.indexes, |index| &index.name);
     let (foreign_keys_added, foreign_keys_removed) =
-        diff_foreign_keys(&base.foreign_keys, &target.foreign_keys);
+        added_and_removed(&base.foreign_keys, &target.foreign_keys, |key| &key.name);
 
     TableDiff {
         name: base.name.clone(),
@@ -290,59 +232,24 @@ fn diff_primary_key(
         return None;
     }
     Some(PrimaryKeyChange {
-        from: base.map(<[std::string::String]>::to_vec),
-        to: target.map(<[std::string::String]>::to_vec),
+        from: base.map(<[String]>::to_vec),
+        to: target.map(<[String]>::to_vec),
     })
 }
 
-fn diff_indexes(base: &[IndexInfo], target: &[IndexInfo]) -> (Vec<IndexInfo>, Vec<IndexInfo>) {
-    let base_map: BTreeMap<&str, &IndexInfo> = base.iter().map(|i| (i.name.as_str(), i)).collect();
-    let target_map: BTreeMap<&str, &IndexInfo> =
-        target.iter().map(|i| (i.name.as_str(), i)).collect();
-
-    let mut added: Vec<IndexInfo> = target_map
-        .values()
-        .filter(|i| !base_map.contains_key(i.name.as_str()))
-        .map(|i| (*i).clone())
-        .collect();
-
-    let mut removed: Vec<IndexInfo> = base_map
-        .values()
-        .filter(|i| !target_map.contains_key(i.name.as_str()))
-        .map(|i| (*i).clone())
-        .collect();
-
-    added.sort_by(|a, b| a.name.cmp(&b.name));
-    removed.sort_by(|a, b| a.name.cmp(&b.name));
-
-    (added, removed)
-}
-
-fn diff_foreign_keys(
-    base: &[ForeignKeyInfo],
-    target: &[ForeignKeyInfo],
-) -> (Vec<ForeignKeyInfo>, Vec<ForeignKeyInfo>) {
-    let base_map: BTreeMap<&str, &ForeignKeyInfo> =
-        base.iter().map(|f| (f.name.as_str(), f)).collect();
-    let target_map: BTreeMap<&str, &ForeignKeyInfo> =
-        target.iter().map(|f| (f.name.as_str(), f)).collect();
-
-    let mut added: Vec<ForeignKeyInfo> = target_map
-        .values()
-        .filter(|f| !base_map.contains_key(f.name.as_str()))
-        .map(|f| (*f).clone())
-        .collect();
-
-    let mut removed: Vec<ForeignKeyInfo> = base_map
-        .values()
-        .filter(|f| !target_map.contains_key(f.name.as_str()))
-        .map(|f| (*f).clone())
-        .collect();
-
-    added.sort_by(|a, b| a.name.cmp(&b.name));
-    removed.sort_by(|a, b| a.name.cmp(&b.name));
-
-    (added, removed)
+/// Items that only `target` has, and items that only `base` has. A changed item is in both.
+fn added_and_removed<T: Clone + PartialEq>(
+    base: &[T],
+    target: &[T],
+    name: fn(&T) -> &str,
+) -> (Vec<T>, Vec<T>) {
+    let missing_from = |other: &[T], items: &[T]| {
+        let mut missing: Vec<T> =
+            items.iter().filter(|item| !other.contains(item)).cloned().collect();
+        missing.sort_by(|a, b| name(a).cmp(name(b)));
+        missing
+    };
+    (missing_from(base, target), missing_from(target, base))
 }
 
 fn diff_views(base: &[ViewInfo], target: &[ViewInfo]) -> (Vec<String>, Vec<String>, Vec<ViewDiff>) {
@@ -648,5 +555,80 @@ mod tests {
         assert!(json.contains("\"views_added\":[]"));
         assert!(json.contains("\"views_removed\":[]"));
         assert!(json.contains("\"views_changed\":[]"));
+    }
+
+    fn index(columns: &[&str], unique: bool) -> IndexInfo {
+        let columns = columns.iter().map(ToString::to_string).collect();
+        IndexInfo { name: "i".to_string(), columns, unique }
+    }
+
+    fn foreign_key(referenced_table: &str) -> ForeignKeyInfo {
+        ForeignKeyInfo {
+            name: "f".to_string(),
+            columns: vec!["a".to_string()],
+            referenced_table: referenced_table.to_string(),
+            referenced_columns: vec!["id".to_string()],
+        }
+    }
+
+    #[test]
+    fn every_single_difference_marks_a_table_as_changed() {
+        let base = TableInfo {
+            primary_key: Some(vec!["a".to_string()]),
+            foreign_keys: vec![foreign_key("x")],
+            indexes: vec![index(&["a"], false)],
+            ..make_table("t", vec![make_col("a", "int", false)])
+        };
+        let column = |change: fn(&mut ColumnInfo)| {
+            let mut columns = base.columns.clone();
+            columns.iter_mut().for_each(change);
+            TableInfo { columns, ..base.clone() }
+        };
+        let other_columns = vec![make_col("a", "int", false), make_col("b", "int", false)];
+        for target in [
+            TableInfo { columns: other_columns, ..base.clone() },
+            TableInfo { columns: vec![], ..base.clone() },
+            column(|a| a.data_type = "text".to_string()),
+            column(|a| a.nullable = true),
+            column(|a| a.default = Some("0".to_string())),
+            column(|a| a.comment = Some("note".to_string())),
+            TableInfo { primary_key: None, ..base.clone() },
+            TableInfo { indexes: vec![], ..base.clone() },
+            TableInfo { indexes: vec![index(&["b"], false)], ..base.clone() },
+            TableInfo { indexes: vec![index(&["a"], true)], ..base.clone() },
+            TableInfo { foreign_keys: vec![], ..base.clone() },
+            TableInfo { foreign_keys: vec![foreign_key("y")], ..base.clone() },
+        ] {
+            for (from, to) in [(&base, &target), (&target, &base)] {
+                let (_, _, changed) =
+                    diff_tables(std::slice::from_ref(from), std::slice::from_ref(to));
+                assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_redefined_index_is_both_removed_and_added() {
+        let table = |index| TableInfo { indexes: vec![index], ..make_table("t", vec![]) };
+        let diff =
+            diff_single_table(&table(index(&["a"], false)), &table(index(&["a", "b"], false)));
+        assert_eq!(diff.indexes_removed, [index(&["a"], false)]);
+        assert_eq!(diff.indexes_added, [index(&["a", "b"], false)]);
+    }
+
+    #[test]
+    fn every_single_difference_marks_a_view_as_changed() {
+        let a = make_col("a", "int", false);
+        let base = make_view("v", Some("SELECT 1"), vec![a.clone()]);
+        for target in [
+            make_view("v", Some("SELECT 2"), vec![a.clone()]),
+            make_view("v", Some("SELECT 1"), vec![a, make_col("b", "int", false)]),
+            make_view("v", Some("SELECT 1"), vec![]),
+            make_view("v", Some("SELECT 1"), vec![make_col("a", "text", false)]),
+        ] {
+            let (_, _, changed) =
+                diff_views(std::slice::from_ref(&base), std::slice::from_ref(&target));
+            assert_eq!(changed.len(), 1, "{target:?}");
+        }
     }
 }

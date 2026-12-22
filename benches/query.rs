@@ -1,22 +1,23 @@
-//! Query Execution Performance Benchmarks
-//!
-//! Benchmarks for SQL query execution operations.
-//! These benchmarks measure the performance of:
-//! - Simple SELECT queries
-//! - Queries with WHERE clauses
-//! - Queries with JOINs
-//! - INSERT operations
-//! - Large result set handling
+//! Cost of query execution.
+
+#![allow(
+    clippy::as_conversions,
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stderr,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
-
-#[cfg(feature = "sqlite")]
-use plenum::engine::sqlite::SqliteEngine;
+use plenum::{Capabilities, ConnectionConfig};
 
 #[cfg(feature = "sqlite")]
 fn bench_sqlite_simple_select(c: &mut Criterion) {
-    // Create a test database with sample data
     let temp_file = std::env::temp_dir().join("bench_query_simple.db");
     let _ = std::fs::remove_file(&temp_file);
 
@@ -38,12 +39,11 @@ fn bench_sqlite_simple_select(c: &mut Criterion) {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_select_all", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM users"),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -54,7 +54,6 @@ fn bench_sqlite_simple_select(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
@@ -81,12 +80,11 @@ fn bench_sqlite_filtered_select(c: &mut Criterion) {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_select_where", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM users WHERE age > 50"),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -97,12 +95,11 @@ fn bench_sqlite_filtered_select(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
 #[cfg(feature = "sqlite")]
-fn bench_sqlite_insert(c: &mut Criterion) {
+fn bench_sqlite_rejected_insert(c: &mut Criterion) {
     let temp_file = std::env::temp_dir().join("bench_query_insert.db");
     let _ = std::fs::remove_file(&temp_file);
 
@@ -114,14 +111,13 @@ fn bench_sqlite_insert(c: &mut Criterion) {
     }
 
     let config = ConnectionConfig::sqlite(temp_file.clone());
-    let caps = Capabilities::default(); // Plenum is read-only; INSERT will be rejected
+    let caps = Capabilities::default();
 
     let mut counter = 0;
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
-    c.bench_function("sqlite_insert_single", |b| {
+    c.bench_function("sqlite_rejected_insert", |b| {
         b.iter(|| {
             counter += 1;
             let sql = format!(
@@ -129,18 +125,17 @@ fn bench_sqlite_insert(c: &mut Criterion) {
                 counter,
                 counter % 100
             );
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box(&sql),
                 black_box::<&[serde_json::Value]>(&[]),
                 black_box(&caps),
             ));
-            assert!(result.is_ok());
+            assert!(result.is_err());
             result
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
@@ -164,12 +159,11 @@ fn bench_sqlite_large_result_set(c: &mut Criterion) {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities::default();
 
-    // Create tokio runtime for async operations
     let runtime = tokio::runtime::Runtime::new().unwrap();
 
     c.bench_function("sqlite_select_10000_rows", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::execute(
+            let result = runtime.block_on(plenum::engine::execute_sql(
                 black_box(&config),
                 black_box("SELECT * FROM large_table"),
                 black_box::<&[serde_json::Value]>(&[]),
@@ -180,7 +174,6 @@ fn bench_sqlite_large_result_set(c: &mut Criterion) {
         });
     });
 
-    // Cleanup
     let _ = std::fs::remove_file(&temp_file);
 }
 
@@ -189,7 +182,7 @@ criterion_group!(
     benches,
     bench_sqlite_simple_select,
     bench_sqlite_filtered_select,
-    bench_sqlite_insert,
+    bench_sqlite_rejected_insert,
     bench_sqlite_large_result_set
 );
 
