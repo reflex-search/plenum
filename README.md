@@ -236,6 +236,8 @@ Inspect database schema and return structured JSON.
 
 #### Operation flags
 
+Give exactly one operation.
+
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--list-databases` | — | List all databases (requires a wildcard/no-database connection) |
@@ -262,14 +264,17 @@ Inspect database schema and return structured JSON.
 #### Examples
 
 ```bash
-# Full schema introspection using the default saved connection
-plenum introspect --name prod
+# List the tables of a saved connection
+plenum introspect --name prod --list-tables
 
 # One-off introspection via DSN (no saved config needed)
-plenum introspect --dsn "postgres://user:pass@localhost/mydb"
+plenum introspect --dsn "postgres://user:pass@localhost/mydb" --list-tables
 
-# List all databases on a server
-plenum introspect --name dev --list-databases
+# List all databases on a server. The connection was saved with --database "*"
+plenum introspect --name server --list-databases
+
+# Then look inside one of them
+plenum introspect --name server --target-database app --list-tables
 
 # List all schemas (PostgreSQL)
 plenum introspect --name prod --list-schemas
@@ -365,7 +370,7 @@ All commands output structured JSON to stdout:
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
   }
 }
 ```
@@ -397,10 +402,10 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
 
 | Code | Description | When It Occurs |
 |------|-------------|----------------|
-| `CAPABILITY_VIOLATION` | Operation blocked - Plenum is read-only | Attempting any write or DDL operations (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, etc.) |
+| `CAPABILITY_VIOLATION` | Operation blocked - Plenum is read-only | The SQL could write, locks rows, has side effects, or does not start with a known read statement |
 | `CONNECTION_FAILED` | Database connection failed | Invalid credentials, unreachable host, or database doesn't exist |
 | `QUERY_TIMEOUT` | Query stopped at `timeout_ms` | The query ran longer than allowed |
-| `QUERY_FAILED` | Query execution failed | SQL syntax errors, missing tables/columns, constraint violations |
+| `QUERY_FAILED` | Query execution failed | SQL syntax errors, missing tables or columns |
 | `INVALID_INPUT` | Malformed input or missing parameters | Missing required flags, invalid engine type, etc. |
 | `ENGINE_ERROR` | Engine-specific database error | Database-specific errors wrapped for consistency |
 | `CONFIG_ERROR` | Configuration file or connection registry error | Missing config file, invalid JSON, connection name not found |
@@ -413,7 +418,7 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
   }
 }
 ```

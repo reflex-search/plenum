@@ -176,6 +176,11 @@ fn bracketed_name_does_not_hide_a_write() {
 }
 
 #[test]
+fn dollar_sign_without_a_name_is_rejected() {
+    assert_rejected(SQLite, &["SELECT $ FROM t"]);
+}
+
+#[test]
 fn parenthesised_variable_name_does_not_hide_a_write() {
     assert_rejected(
         SQLite,

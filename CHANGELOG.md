@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A wrong number of PostgreSQL parameters is `INVALID_INPUT` instead of `QUERY_FAILED`
 - Saving a connection needs write access to the config's directory, and does not create the target of a dangling symlink
 - Building needs Rust 1.89
+- `introspect` checks its options before it looks up the connection, so those errors no longer name an engine
 
 ### Added
 

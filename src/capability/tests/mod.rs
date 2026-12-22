@@ -234,6 +234,18 @@ fn text_that_cannot_be_read_with_certainty_is_rejected() {
 }
 
 #[test]
+fn malformed_numbers_are_rejected_unless_the_engine_reads_them_as_names() {
+    let numbers = ["SELECT 1_ FROM t", "SELECT 0x FROM t", "SELECT 0x1Fz FROM t"];
+    for engine in [DatabaseType::Postgres, DatabaseType::SQLite, DatabaseType::DuckDB] {
+        assert_rejected(engine, &numbers);
+    }
+    assert_accepted(DatabaseType::MySQL, &numbers);
+    for engine in ENGINES {
+        assert_rejected(engine, &["SELECT 1._5 FROM t"]);
+    }
+}
+
+#[test]
 fn unquoted_non_ascii_names_are_accepted() {
     for engine in ENGINES {
         assert_accepted(engine, &["SELECT größe FROM straße", "SELECT '\u{a0}' AS 名前"]);

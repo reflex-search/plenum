@@ -161,12 +161,13 @@ pub async fn run(
     binding: &Binding,
 ) -> std::result::Result<Reply<IntrospectData>, Failure> {
     let start = Instant::now();
+    let operation = input.operation()?;
     let binding = binding.in_project(input.selection.project_path.take());
     let config = std::mem::take(&mut input.selection).resolve(&binding)?;
     let on_engine = failed_on(config.engine);
     let database = input.target_database.as_deref();
     let schema = input.schema.as_deref();
-    let data = match input.operation().map_err(&on_engine)? {
+    let data = match operation {
         Operation::Schema(operation) => IntrospectData::Schema(
             engine::introspect(&config, &operation, database, schema).await.map_err(&on_engine)?,
         ),
