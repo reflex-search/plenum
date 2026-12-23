@@ -356,6 +356,8 @@ fn a_function_named_after_apply_is_called() {
             "SELECT * APPLY 'file' FROM t",
             "SELECT * APPLY { f: Identifier } FROM t",
             "SELECT * APPLY unknownFunction FROM t",
+            "SELECT * APPLY file - 1 FROM t",
+            "SELECT * APPLY file, -1 > 0 FROM t",
         ],
     );
     assert_accepted(
