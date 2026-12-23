@@ -682,7 +682,7 @@ fn introspect_with_rights_to_single_columns(dsn_var: &str, tag: &str) {
     assert_eq!(view["columns"].as_array().map(Vec::len), Some(1), "{view}");
 
     let described = introspect_data(&home, &reader, &["--describe-schema"]);
-    let tables: Vec<Value> = described["tables"].as_array().expect("array").to_vec();
+    let tables: Vec<Value> = described["tables"].as_array().expect("array").clone();
     let tables: Vec<Value> = tables.into_iter().map(with_null_estimate).collect();
     assert_eq!(tables, [bookings, refunds]);
     assert_eq!(described["views"], serde_json::json!([view]));
