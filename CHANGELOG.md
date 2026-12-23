@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+---
+
+## [4.0.0] - 2026-12-23
+
 ### Breaking
 
 - MCP: a failed tool call is a result with `isError: true` whose text is JSON with `code` and `message`, so the model sees it. It was the JSON-RPC error `-32603`. Unknown tools and malformed calls return `-32602`
@@ -14,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `introspect` reports the engine's full column type: `character varying(255)` instead of `character varying`, `mood` instead of `USER-DEFINED`, `text[]` instead of `ARRAY`, `int unsigned` instead of `int`
 - PostgreSQL introspection needs version 12 or later
 - `query` refuses `timeout_ms` 0 on every engine
+- `sslmode` in a PostgreSQL or MySQL DSN is applied. It was ignored, so `?sslmode=require` could connect without encryption. A value other than `disable`, `require`, `verify-ca` or `verify-full`, such as `prefer`, and any other TLS option are refused
+
+### Security
+
+- PostgreSQL: `--ssl-mode` `require`, `verify-ca` and `verify-full` no longer fall back to an unencrypted connection when the server, or someone between it and Plenum, says that it has no TLS. The connection fails instead
 
 ### Added
 
@@ -29,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `max_rows` and `max_bytes` stop the work instead of trimming a complete result. With `--max-rows 1`, a query over 1.5 million rows took about 17 MB of memory instead of more than 500 MB on PostgreSQL and MySQL
+- `max_rows` and `max_bytes` stop the work instead of trimming a complete result. With `--max-rows 1`, a query over 1.5 million rows took about 17 MB of memory instead of more than 500 MB on PostgreSQL and MySQL. One very large row is still read whole
 - PostgreSQL uses no parallel workers for a query with `max_rows` or `max_bytes`, or whose result has a type without a JSON form of its own
 - PostgreSQL's client-side timeout returns `QUERY_TIMEOUT` instead of `QUERY_FAILED`
 - Number parameters keep every digit, and one too large for the database is refused
