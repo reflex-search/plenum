@@ -115,3 +115,29 @@ pub(super) fn set_statement_timeout(limit: Duration) -> String {
 pub(super) fn explain_json(statement: &str) -> String {
     format!("EXPLAIN (FORMAT JSON) {statement}")
 }
+
+/// Text that [`super::text`] reads back without loss. Matches the server's defaults, so it only
+/// has an effect where a role or database changed them. The date field order is kept.
+pub(super) const SET_EXACT_TEXT_OUTPUT: &str = "
+    SET LOCAL datestyle = 'ISO';
+    SET LOCAL bytea_output = 'hex';
+    SET LOCAL extra_float_digits = 3";
+
+/// The one portal the session holds, besides the unnamed one that runs this query.
+pub(super) const PORTAL_NAME: &str =
+    "SELECT pg_catalog.quote_ident(name) FROM pg_catalog.pg_cursors WHERE name <> ''";
+
+/// `$1` type. No row when it is not an array type, although it may have elements.
+pub(super) const ARRAY_DELIMITER: &str = "
+    SELECT typdelim FROM pg_catalog.pg_type WHERE typarray = $1";
+
+/// `portal` is a quoted name.
+pub(super) fn skip_rows(portal: &str, count: usize) -> String {
+    format!("MOVE FORWARD {count} IN {portal}")
+}
+
+/// `portal` is a quoted name. Without `count`, all rows that are left.
+pub(super) fn fetch_rows(portal: &str, count: Option<usize>) -> String {
+    let count = count.map_or_else(|| "ALL".to_string(), |count| count.to_string());
+    format!("FETCH FORWARD {count} FROM {portal}")
+}
