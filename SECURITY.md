@@ -32,7 +32,7 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 - **MySQL views run with the rights of their author.** Reading one can run a routine that writes, and the report cannot see it.
 - **For SQLite and DuckDB** the report says whether this process can open the file for writing now. A process that owns the file or can write to its folder could still change its permissions or replace it.
 
-Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can, and URLs with the extensions it downloads by itself, except in an MCP server started with `--locked`. On ClickHouse, functions that name a file, URL or other server are refused, but tables, views and dictionaries that someone defined over such a source can be read.
+Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can, and URLs with the extensions it downloads by itself, except in an MCP server started with `--locked`. On ClickHouse, only functions on a reviewed list may be called. Those that name a file, URL or other server, wait, write to the server's log or read SQL from a text are not on it, nor are functions and parameterized views that a user defined (unless one has the name of a data type, a keyword or a listed function), nor any function newer than ClickHouse 25.8. But tables, views and dictionaries that someone defined over such a source can be read.
 
 ## What `--locked` does not stop
 
@@ -44,7 +44,7 @@ Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MyS
   - **MySQL:** every database on the server that the user may read, as `other_db.table`, or with `schema` in `introspect`.
   - **SQLite:** only the bound file. `ATTACH` is refused, and no function or virtual table it is built with opens another file.
   - **DuckDB:** only the bound database. A locked server opens it with external access and extension loading disabled, and with its configuration locked, so SQL cannot read other files, databases or URLs. What needs any of these fails too: views that read a file, and the JSON, Parquet and time zone functions, which DuckDB loads as extensions.
-  - **ClickHouse:** every database on the server that the user may read, and the servers of the clusters in its configuration through `cluster()`. Locked or not, SQL cannot name another file, server or URL, but it can read tables, views and dictionaries that someone defined over one.
+  - **ClickHouse:** every database on the server that the user may read, and the servers of the clusters in its configuration through `cluster()`. Locked or not, SQL cannot name another file, server or URL, also not inside a text such as a table structure, but it can read tables, views and dictionaries that someone defined over one.
 
 ## How the check works
 
@@ -55,6 +55,8 @@ What supports it:
 - tests for every bypass found so far, run against real PostgreSQL, MySQL and ClickHouse servers in `tests/live_read_only.rs`
 - random statements run against a writable SQLite database in `tests/read_only_properties.rs`, which must never change it
 - Kani proofs that splitting off one token never panics, always advances and stays inside the text, for every input of up to 8 bytes
+
+For ClickHouse, a live test tries every function of the server in every place the grammar has for one. It fails when a server has a function that nobody has reviewed.
 
 The proofs do not cover the per-engine rules. Those rest on tests and review.
 

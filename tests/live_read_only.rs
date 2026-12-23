@@ -929,9 +929,10 @@ mod clickhouse {
         }
         statements.retain(|sql| accepts(sql));
         assert!(statements.len() > 10_000, "only {} statements", statements.len());
-        let workers = statements.chunks(statements.len() / 8 + 1).map(|part| {
+        let mut workers = tokio::task::JoinSet::new();
+        for part in statements.chunks(statements.len() / 8 + 1) {
             let (client, part) = (read_only.clone(), part.to_vec());
-            tokio::spawn(async move {
+            workers.spawn(async move {
                 let mut evaluated = Vec::new();
                 for sql in part {
                     if run(&client, &sql).await.is_err_and(|e| e.contains(EVALUATED)) {
@@ -939,11 +940,9 @@ mod clickhouse {
                     }
                 }
                 evaluated
-            })
-        });
-        for worker in workers.collect::<Vec<_>>() {
-            let evaluated = worker.await.unwrap();
-            assert!(evaluated.is_empty(), "{}", evaluated.join("\n"));
+            });
         }
+        let evaluated = workers.join_all().await.concat();
+        assert!(evaluated.is_empty(), "{}", evaluated.join("\n"));
     }
 }

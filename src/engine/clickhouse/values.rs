@@ -278,7 +278,10 @@ fn number_value(text: &str, data_type: &Type) -> Option<Value> {
         Type::Integer => integer(),
         Type::Float => float(),
         Type::Other => integer()
-            .or_else(|| float().filter(|value| digits(&value.to_string()) == digits(text)))
+            .or_else(|| {
+                float().filter(|value| digits(&value.to_string()) == digits(text))?;
+                text.parse().ok().map(Value::Number)
+            })
             .or_else(|| Some(Value::from(text))),
         _ => Some(Value::from(text)),
     }

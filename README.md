@@ -231,7 +231,7 @@ Inspect database schema and return structured JSON.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS), `sqlite:`, `duckdb:` |
+| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS; options after `?` are refused), `sqlite:`, `duckdb:` |
 | `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
 | `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
@@ -285,7 +285,7 @@ Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell
 - `partial` marks an index that covers only some rows, so its `unique` holds only for those.
 - A MySQL index on the start of a column is listed with its length, as `code(10)`.
 - MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
-- ClickHouse has no unique indexes or foreign keys. The listed indexes are its data-skipping indexes, and `ASSUME` constraints are left out because the server does not check them.
+- ClickHouse has no unique indexes or foreign keys. The listed indexes are its data-skipping indexes, and `ASSUME` constraints are left out because the server does not check them. `EPHEMERAL` columns are left out too, because no query can read them. A table or view with columns that the user may not read is marked `incomplete`; its key, indexes and checks are still whole.
 - MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
 - MySQL hides columns from a user with rights to only some of them. The table or view is then marked `incomplete`: columns, keys, indexes and checks can be missing, but a listed key is whole. Foreign keys are left out. In a diff, `incomplete` means that a difference may only be a missing right. `INVISIBLE` columns that the user may not read are not noticed.
 - PostgreSQL lists every column of a table that the role has any right to, also those it may not read.
@@ -364,7 +364,7 @@ plenum query --name prod --sql "
 " --max-rows 50
 ```
 
-Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
 
 **Read-Only Enforcement:**
 - ✅ SELECT queries are permitted

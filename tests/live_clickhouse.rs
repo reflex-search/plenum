@@ -213,6 +213,10 @@ fn clickhouse_values_are_exact() {
     assert_eq!(rows(sql, &[]), expected);
 }
 
+fn exact(number: &str) -> Value {
+    Value::Number(number.parse().unwrap())
+}
+
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn clickhouse_values_of_types_that_need_no_table_are_exact() {
@@ -228,6 +232,9 @@ fn clickhouse_values_of_types_that_need_no_table_are_exact() {
         ("[(1, 'a')]::Array(Tuple(n UInt8, s String))", json!([{"n": 1, "s": "a"}])),
         ("map(1, map('a', toDecimal32(1, 1)))", json!({"1": {"a": "1.0"}})),
         ("tuple()", json!([])),
+        ("'1.10'::Decimal(5, 2)::Dynamic", exact("1.10")),
+        ("'1.10'::Decimal(5, 2)::Variant(Decimal(5, 2), String)", exact("1.10")),
+        ("'{\"a\": 1.10}'::JSON(a Decimal(5, 2))", json!({ "a": exact("1.10") })),
         ("sumState(toUInt8(1))::String = ''", json!(0)),
         ("'__exception__'", json!("__exception__")),
     ] {
@@ -250,6 +257,7 @@ fn clickhouse_parameters_arrive_unchanged() {
         ("UInt64", "18446744073709551615", "18446744073709551615"),
         ("Int256", "\"-1\"", "toInt256(-1)"),
         ("Float64", "0.1", "0.1"),
+        ("Map(String, Array(Float32))", "{\"a\": [0.1, 2]}", "map('a', [toFloat32(0.1), 2])"),
         ("Bool", "true", "true"),
         (
             "String",
@@ -285,9 +293,83 @@ fn clickhouse_parameters_arrive_unchanged() {
         let sql = format!("SELECT toUInt8({{p:{data_type}}} = {literal})");
         assert_eq!(rows(&sql, &["--param", param]), json!([[1]]), "{data_type} {param}");
     }
+    assert_eq!(
+        rows("SELECT toFloat64({ p: String })", &["--param", "\"1.239\""]),
+        json!([[1.239]])
+    );
     let map = rows("SELECT {p:Map(String, UInt8)}['k']", &["--param", "{\"k\": 7}"]);
     assert_eq!(map, json!([[7]]));
     assert_eq!(rows("SELECT {p:Nullable(Int8)} IS NULL", &["--param", "null"]), json!([[1]]));
+}
+
+/// For every type of the server under every name: a parameter is refused or arrives unchanged.
+#[tokio::test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+async fn clickhouse_no_parameter_silently_changes_its_value() {
+    const VALUES: &[&str] = &[
+        "-129",
+        "300",
+        "1.10",
+        "1.239",
+        "-0.707",
+        "3.14159265358979",
+        "0.1",
+        "70000",
+        "16777217",
+        "4294967299",
+        "9007199254740993",
+        "9223372036854775809",
+        "18446744073709551616",
+        "1e999",
+        "true",
+        "abc",
+        "10:11",
+        "01:02:03",
+        "25:61:00",
+        "2024-02-29",
+        "2024-02-31",
+        "2149-06-07",
+        "1960-01-01 00:00:00",
+        "1970-01-01 00:00:00",
+        "2024-01-01 24:00:00",
+        "2024-01-01 00:00:60",
+        "2024-13-45 25:61:00",
+        "2106-02-07 07:00:00",
+        "2299-12-31 23:59:59",
+    ];
+    let address = require_dsn(DSN).split_once('@').unwrap().1.to_string();
+    let (host, port) = address.split_once('/').unwrap().0.split_once(':').unwrap();
+    let config = plenum::ConnectionConfig::clickhouse(
+        host.to_string(),
+        port.parse().unwrap(),
+        "plenum".to_string(),
+        PASSWORD.to_string(),
+        "plenum_test".to_string(),
+    );
+    let families = rows("SELECT name FROM system.data_type_families ORDER BY name", &[]);
+    let (mut accepted, mut changed) = (Vec::new(), Vec::new());
+    for family in families.as_array().unwrap().iter().map(|row| row[0].as_str().unwrap()) {
+        for arguments in ["", "(3)", "(5, 2)", "('UTC')", "(3, 'Europe/Berlin')"] {
+            let data_type = format!("{family}{arguments}");
+            let sql = format!("SELECT toString({{p:{data_type}}})");
+            for value in VALUES {
+                let caps = plenum::Capabilities::default();
+                let params = [Value::from(*value)];
+                let answer = plenum::engine::execute_sql(&config, &sql, &params, &caps).await;
+                let Ok(answer) = answer else { continue };
+                accepted.push(family.to_string());
+                let arrived = answer.rows[0][0].as_str().unwrap().to_string();
+                let is_epoch = value.parse::<u32>().is_ok() && arrived.contains(':');
+                let digits = value.trim_end_matches('0');
+                if !is_epoch && !arrived.starts_with(digits) {
+                    changed.push(format!("{data_type}: {value} arrived as {arrived}"));
+                }
+            }
+        }
+    }
+    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    accepted.dedup();
+    assert!(accepted.len() > 60, "{accepted:?}");
 }
 
 #[test]
@@ -384,6 +466,48 @@ fn clickhouse_a_wrong_statement_is_an_error() {
     assert_error(&envelope, "QUERY_FAILED", "UNKNOWN_IDENTIFIER");
     let envelope = query_with(&require_dsn(DSN), "SELECT count() FROM customers WITH TOTALS", &[]);
     assert_error(&envelope, "INVALID_INPUT", "WITH ROLLUP");
+}
+
+/// `system.settings` names every overflow mode the server knows, and the seed's profile sets each to
+/// `break`, so a mode that is new on the server fails here until Plenum sets it too.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_a_profile_cannot_make_a_result_incomplete() {
+    let modes = "FROM system.settings WHERE name LIKE '%overflow_mode%' ORDER BY name";
+    let known = rows(&format!("SELECT name {modes}"), &[]);
+    let in_the_seed = rows(
+        "SELECT setting_name FROM system.settings_profile_elements \
+         WHERE profile_name = 'plenum_partial' AND value LIKE '%break%' ORDER BY setting_name",
+        &[],
+    );
+    assert_eq!(known, in_the_seed, "a mode is missing in tests/live/seed/clickhouse/03_users.sql");
+
+    let run = |user: &str, sql: &str| query_with(&dsn_as(&format!("{user}:{PASSWORD}")), sql, &[]);
+    let not_forced = run("plenum_partial", &modes.replace("FROM", "SELECT name, value FROM"));
+    for row in not_forced["data"]["rows"].as_array().unwrap() {
+        assert_eq!(row[1], "throw", "{row}");
+    }
+    let sql = "SELECT count() FROM (SELECT DISTINCT number FROM numbers(500000))";
+    assert_error(&run("plenum_partial", sql), "QUERY_FAILED", "Limit for DISTINCT");
+    let fixed = run("plenum_partial_fixed", sql);
+    assert_error(&fixed, "ENGINE_ERROR", "'distinct_overflow_mode'");
+    let all = run("plenum_first_rows", "SELECT number FROM numbers(3)");
+    assert_eq!(all["data"]["rows"], json!([[0], [1], [2]]), "{all}");
+}
+
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_the_text_of_an_error_does_not_choose_its_code() {
+    for sql in [
+        "SELECT throwIf(1, 'Code: 159. zzz')",
+        "SELECT throwIf(1, 'Code: 159. (TIMEOUT_EXCEEDED) (version 25.8)')",
+        "SELECT number, throwIf(number = 2000000, 'Code: 159. zzz') FROM numbers(4000000)",
+    ] {
+        for login in ["plenum:plenum_pw", "plenum_ro1:plenum_pw"] {
+            let envelope = query_with(&dsn_as(login), sql, &[]);
+            assert_error(&envelope, "QUERY_FAILED", "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO");
+        }
+    }
 }
 
 #[test]
@@ -525,6 +649,31 @@ fn clickhouse_introspection_describes_views() {
     assert_eq!(materialized["data"]["view"]["materialized"], true);
     assert_ne!(view["data"]["view"]["materialized"], true);
     assert_error(&introspect(&["--view", "customers"]), "INVALID_INPUT", "not found");
+}
+
+/// The server lists only the columns that the user may read.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_hidden_columns_are_reported() {
+    let dsn = dsn_as("plenum_columns:plenum_pw");
+    let run = |extra: &[&str]| plenum(&[&["introspect", "--dsn", &dsn], extra].concat());
+    let answer = run(&["--table", "customers"]);
+    let table = &answer["data"]["table"];
+    assert_eq!(table["incomplete"], true, "{answer}");
+    assert_eq!(table["columns"].as_array().unwrap().len(), 2, "{answer}");
+    assert_eq!(table["primary_key"], json!(["id"]));
+    assert_eq!(table["indexes"][0]["columns"], json!(["email"]), "{answer}");
+    assert_eq!(table["check_constraints"].as_array().unwrap().len(), 1, "{answer}");
+    let without_columns = run(&["--table", "customers", "--columns", "false"]);
+    assert_eq!(without_columns["data"]["table"]["incomplete"], true, "{without_columns}");
+    let view = run(&["--view", "v_order_totals"]);
+    assert_eq!(view["data"]["view"]["incomplete"], true, "{view}");
+    assert_eq!(run(&["--table", "orders"])["data"]["table"].get("incomplete"), None);
+    for database in ["plenum_test", "system", "information_schema"] {
+        let whole = introspect(&["--describe-schema", "--schema", database]);
+        assert_eq!(whole["ok"], true, "{whole}");
+        assert!(!whole.to_string().contains("\"incomplete\""), "{whole}");
+    }
 }
 
 #[test]

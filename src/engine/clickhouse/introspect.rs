@@ -9,7 +9,9 @@ use super::connect::Session;
 use super::error::describe;
 use super::params::{escape, NULL};
 use super::sql;
-use super::types::{check_constraint, enum_values, index, key_parts, table_elements};
+use super::types::{
+    check_constraint, enum_values, index, key_parts, readable_column, table_elements,
+};
 use crate::engine::{
     CheckConstraintInfo, ColumnInfo, IndexInfo, IndexSummary, IntrospectOperation,
     IntrospectResult, TableFields, TableInfo, ViewInfo,
@@ -146,8 +148,7 @@ async fn tables(
     fields: &TableFields,
 ) -> Result<Vec<TableInfo>> {
     let rows = query(session, sql::TABLES, &one_or_all(database, name)).await?;
-    let mut columns =
-        if fields.columns { columns(session, database, name).await? } else { BTreeMap::new() };
+    let mut columns = columns(session, database, name).await?;
     let table = |[name, comment, row_estimate, primary_key, create]: &[Value; 5]| {
         let name = text(name);
         let create = text(create);
@@ -155,9 +156,12 @@ async fn tables(
         let checks = elements.iter().filter(|_| fields.check_constraints);
         let indexes = elements.iter().filter(|_| fields.indexes);
         let primary_key = Some(key_parts(&text(primary_key)));
+        let mut columns = columns.remove(&name).unwrap_or_default();
+        let incomplete = hides_columns(&elements, &columns);
+        columns.retain(|_| fields.columns);
         TableInfo {
             schema: Some(database.to_string()),
-            columns: columns.remove(&name).unwrap_or_default(),
+            columns,
             primary_key: primary_key.filter(|key| fields.primary_key && !key.is_empty()),
             foreign_keys: Vec::new(),
             indexes: indexes.filter_map(|element| index_info(element)).collect(),
@@ -167,7 +171,7 @@ async fn tables(
                 .collect(),
             comment: optional_text(comment),
             row_estimate: row_estimate.as_i64(),
-            incomplete: false,
+            incomplete,
             name,
         }
     };
@@ -178,18 +182,25 @@ async fn tables(
 async fn views(session: &Session, database: &str, name: Option<&str>) -> Result<Vec<ViewInfo>> {
     let rows = query(session, sql::VIEWS, &one_or_all(database, name)).await?;
     let mut columns = columns(session, database, name).await?;
-    let view = |[name, definition, materialized]: &[Value; 3]| {
+    let view = |[name, definition, materialized, create]: &[Value; 4]| {
         let name = text(name);
+        let columns = columns.remove(&name).unwrap_or_default();
         ViewInfo {
             schema: Some(database.to_string()),
             definition: optional_text(definition),
             materialized: materialized.as_i64() == Some(1),
-            columns: columns.remove(&name).unwrap_or_default(),
-            incomplete: false,
+            incomplete: hides_columns(&table_elements(&text(create)), &columns),
+            columns,
             name,
         }
     };
     Ok(rows.iter().map(view).collect())
+}
+
+/// The server lists only the columns that the user may read, but its `CREATE` statement has all.
+fn hides_columns(elements: &[&str], listed: &[ColumnInfo]) -> bool {
+    let mut defined = elements.iter().filter_map(|element| readable_column(element));
+    defined.any(|name| listed.iter().all(|column| column.name != name))
 }
 
 /// The columns of one table or view, or of every one when `name` is `None`, by table.

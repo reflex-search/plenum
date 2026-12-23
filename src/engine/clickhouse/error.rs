@@ -4,10 +4,6 @@ use clickhouse::error::Error;
 
 use crate::error::PlenumError;
 
-pub(super) const READONLY: u32 = 164;
-const TIMEOUT_EXCEEDED: u32 = 159;
-const TOO_SLOW: u32 = 160;
-
 /// The driver's message with its causes, which hold the reason a connection failed.
 pub(super) fn describe(e: &Error) -> String {
     if let Error::BadResponse(answer) = e {
@@ -26,8 +22,16 @@ pub(super) fn describe(e: &Error) -> String {
 }
 
 /// The server's error inside an answer that may also hold rows or JSON punctuation.
+///
+/// No row starts with `Code: ` and a line break in one is escaped, so a line that does is the
+/// server's own. An error can also break off a row, and then the last one in the text is taken.
 pub(super) fn server_message(answer: &str) -> &str {
-    let start = answer.rfind("Code: ").unwrap_or(0);
+    let start = if answer.starts_with("Code: ") {
+        0
+    } else {
+        let own_line = answer.find("\nCode: ").map(|line_break| line_break + 1);
+        own_line.or_else(|| answer.rfind("Code: ")).unwrap_or(0)
+    };
     let message = answer.get(start..).unwrap_or(answer).trim();
     if answer.trim_start().starts_with('[') {
         message.trim_end_matches("\"]")
@@ -36,16 +40,24 @@ pub(super) fn server_message(answer: &str) -> &str {
     }
 }
 
-/// The number in `Code: 159. DB::Exception: ...`.
-fn code_of(message: &str) -> Option<u32> {
-    message.strip_prefix("Code: ")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+/// Whether the message is about the error with this number and name.
+///
+/// The statement can put any text into the middle, as with `throwIf`, but the server ends with
+/// ` (NAME) (version 25.8.1 (official build))`. The driver does not pass on the header with the
+/// number and may cut off the start, so the number counts only when the end is missing.
+fn is_error(message: &str, number: &str, name: &str) -> bool {
+    message.rsplit_once(" (version ").map_or_else(
+        || {
+            let rest = message.strip_prefix("Code: ").and_then(|rest| rest.strip_prefix(number));
+            rest.is_some_and(|rest| rest.starts_with('.'))
+        },
+        |(before, _)| before.ends_with(&format!("({name})")),
+    )
 }
 
-pub(super) fn server_code(e: &Error) -> Option<u32> {
-    match e {
-        Error::BadResponse(answer) => code_of(server_message(answer)),
-        _ => None,
-    }
+pub(super) fn is_read_only_refusal(e: &Error) -> bool {
+    matches!(e, Error::BadResponse(answer)
+        if is_error(server_message(answer), "164", "READONLY"))
 }
 
 pub(super) fn connection_error(e: &Error) -> PlenumError {
@@ -65,7 +77,7 @@ pub(super) fn failed_query(message: &str) -> PlenumError {
             "The server cannot read the value for {{{name}}} as the placeholder's type"
         ));
     }
-    if matches!(code_of(message), Some(TIMEOUT_EXCEEDED | TOO_SLOW)) {
+    if is_error(message, "159", "TIMEOUT_EXCEEDED") || is_error(message, "160", "TOO_SLOW") {
         return PlenumError::query_timeout(format!(
             "Query cancelled by ClickHouse server-side max_execution_time: {message}"
         ));

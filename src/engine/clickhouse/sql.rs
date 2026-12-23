@@ -29,14 +29,15 @@ pub(super) const TABLES: &str = "
 
 /// Every view when `name` is `NULL`.
 pub(super) const VIEWS: &str = "
-    SELECT name, nullIf(as_select, ''), engine = 'MaterializedView'
+    SELECT name, nullIf(as_select, ''), engine = 'MaterializedView', create_table_query
     FROM system.tables
     WHERE database = {database:String} AND NOT is_temporary
     AND engine IN ('View', 'MaterializedView', 'LiveView', 'WindowView')
     AND ({name:Nullable(String)} IS NULL OR name = {name:Nullable(String)})
     ORDER BY name";
 
-/// Of every table and view when `name` is `NULL`.
+/// Of every table and view when `name` is `NULL`. No statement can read an `EPHEMERAL` column: it
+/// exists only while rows are inserted.
 pub(super) const COLUMNS: &str = "
     SELECT
         table,
@@ -47,9 +48,14 @@ pub(super) const COLUMNS: &str = "
         default_expression,
         nullIf(comment, '')
     FROM system.columns
-    WHERE database = {database:String}
+    WHERE database = {database:String} AND default_kind != 'EPHEMERAL'
     AND ({name:Nullable(String)} IS NULL OR table = {name:Nullable(String)})
     ORDER BY table, position";
+
+pub(super) const READ_FLOATS: &str = "SELECT {single:Array(Float32)}, {double:Array(Float64)}";
+
+/// The settings that the user's profile or this request changes.
+pub(super) const CHANGED_SETTINGS: &str = "SELECT name, value FROM system.settings WHERE changed";
 
 /// What the user holds itself, with the roles it was given.
 pub(super) const GRANTS: &str = "SHOW GRANTS";

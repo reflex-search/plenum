@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::connect::Session;
 use super::error::query_error;
-use super::{explain, params};
+use super::{explain, params, sql};
 use crate::capability::ReadOnlySql;
 use crate::engine::{Capabilities, ExplainFormat, Page, QueryResult};
 use crate::error::{PlenumError, Result};
@@ -39,8 +39,15 @@ async fn dispatch(
     params: &[serde_json::Value],
     caps: &Capabilities,
 ) -> Result<QueryResult> {
-    let params = params::bind(&statement.clickhouse_placeholders(), params)?;
+    let mut floats = params::Floats::default();
+    let params = params::bind(&statement.clickhouse_placeholders(), params, &mut floats)?;
     let limit = caps.timeout_ms.map(Duration::from_millis);
+    if let Some(numbers) = floats.as_parameters() {
+        let mut answer =
+            session.rows(sql::READ_FLOATS, &numbers, limit).await.map_err(|e| query_error(&e))?;
+        let row = answer.next().await.map_err(|e| query_error(&e))?;
+        floats.check(&row.unwrap_or_default())?;
+    }
     if caps.explain_format == Some(ExplainFormat::Structured) {
         let explained = statement.explained_statement().ok_or_else(|| {
             PlenumError::invalid_input(

@@ -44,6 +44,7 @@ CREATE TABLE customers (
     email    Nullable(String) COMMENT 'where invoices go',
     name_len UInt64 MATERIALIZED length(name),
     initial  String ALIAS substring(name, 1, 1),
+    raw_name String EPHEMERAL 'x',
     INDEX idx_customers_email email TYPE bloom_filter GRANULARITY 1,
     CONSTRAINT customers_have_a_name CHECK name != '' AND id > 0,
     CONSTRAINT names_are_short ASSUME name_len < 100

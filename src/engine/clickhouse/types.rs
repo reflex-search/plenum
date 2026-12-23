@@ -9,6 +9,98 @@ pub(super) fn split_type(name: &str) -> (&str, Vec<&str>) {
     }
 }
 
+/// Types with other names, which may be written in any case, unlike the server's own names in
+/// [`CASE_SENSITIVE`].
+const ALIASES: &[(&str, &[&str])] = &[
+    ("Bool", &["BOOL", "BOOLEAN"]),
+    ("Date", &["DATE"]),
+    ("Date32", &["DATE32"]),
+    ("DateTime", &["DATETIME", "TIMESTAMP"]),
+    ("DateTime32", &["DATETIME32"]),
+    ("DateTime64", &["DATETIME64"]),
+    ("Decimal", &["DECIMAL", "DEC", "FIXED", "NUMERIC"]),
+    ("Decimal32", &["DECIMAL32"]),
+    ("Decimal64", &["DECIMAL64"]),
+    ("Decimal128", &["DECIMAL128"]),
+    ("Decimal256", &["DECIMAL256"]),
+    ("Enum", &["ENUM"]),
+    ("FixedString", &["BINARY"]),
+    ("Float32", &["FLOAT", "REAL", "SINGLE"]),
+    ("Float64", &["DOUBLE", "DOUBLE PRECISION"]),
+    ("IPv4", &["INET4"]),
+    ("IPv6", &["INET6"]),
+    ("Int8", &["BYTE", "INT1", "INT1 SIGNED", "TINYINT", "TINYINT SIGNED"]),
+    ("Int16", &["SMALLINT", "SMALLINT SIGNED"]),
+    ("Int32", &["INT", "INTEGER", "MEDIUMINT"]),
+    ("Int32", &["INT SIGNED", "INTEGER SIGNED", "MEDIUMINT SIGNED"]),
+    ("Int64", &["BIGINT", "BIGINT SIGNED", "SIGNED"]),
+    ("String", &["BLOB", "BYTEA", "CHAR", "CHARACTER", "CLOB", "LONGBLOB", "LONGTEXT"]),
+    ("String", &["MEDIUMBLOB", "MEDIUMTEXT", "NCHAR", "NVARCHAR", "TEXT", "TINYBLOB"]),
+    ("String", &["TINYTEXT", "VARBINARY", "VARCHAR", "VARCHAR2"]),
+    ("Time", &["TIME"]),
+    ("Time64", &["TIME64"]),
+    ("UInt8", &["INT1 UNSIGNED", "TINYINT UNSIGNED"]),
+    ("UInt16", &["SMALLINT UNSIGNED", "YEAR"]),
+    ("UInt32", &["INT UNSIGNED", "INTEGER UNSIGNED", "MEDIUMINT UNSIGNED"]),
+    ("UInt64", &["BIGINT UNSIGNED", "BIT", "SET", "UNSIGNED"]),
+];
+
+const CASE_SENSITIVE: &[&str] = &[
+    "Array",
+    "Enum16",
+    "Enum8",
+    "FixedString",
+    "Float32",
+    "Float64",
+    "IPv4",
+    "IPv6",
+    "Identifier",
+    "Int128",
+    "Int16",
+    "Int256",
+    "Int32",
+    "Int64",
+    "Int8",
+    "LowCardinality",
+    "Map",
+    "Nullable",
+    "String",
+    "Tuple",
+    "UInt128",
+    "UInt16",
+    "UInt256",
+    "UInt32",
+    "UInt64",
+    "UInt8",
+    "UUID",
+];
+
+/// The server's own name for the type that `head` names, or `None` when a parameter cannot have
+/// it. All `IntervalDay` and its like are `Interval`.
+pub(super) fn canonical_name(head: &str) -> Option<&'static str> {
+    const UNITS: &[&str] = &[
+        "Nanosecond",
+        "Microsecond",
+        "Millisecond",
+        "Second",
+        "Minute",
+        "Hour",
+        "Day",
+        "Week",
+        "Month",
+        "Quarter",
+        "Year",
+    ];
+    if let Some(name) = CASE_SENSITIVE.iter().find(|name| **name == head) {
+        return Some(name);
+    }
+    if head.strip_prefix("Interval").is_some_and(|unit| UNITS.contains(&unit)) {
+        return Some("Interval");
+    }
+    let words = head.split_ascii_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+    ALIASES.iter().find(|(_, others)| others.contains(&words.as_str())).map(|(name, _)| *name)
+}
+
 /// The parts between commas that are not inside parentheses or quotes.
 pub(super) fn split_list(list: &str) -> Vec<&str> {
     let mut parts = Vec::new();
@@ -47,6 +139,12 @@ fn unquoted(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
         }
         false
     })
+}
+
+fn find_unquoted(text: &str, wanted: &str) -> Option<usize> {
+    unquoted(text)
+        .map(|(at, _)| at)
+        .find(|at| text.get(*at..).is_some_and(|tail| tail.starts_with(wanted)))
 }
 
 /// The text of a quoted name or value, and what follows it. The server escapes with a backslash.
@@ -112,8 +210,9 @@ pub(super) fn enum_values(data_type: &str) -> Option<Vec<String>> {
 ///
 /// A user with only `SELECT` may read this statement, but not the server's own list of indexes.
 pub(super) fn table_elements(create_table: &str) -> Vec<&str> {
-    let body = unquoted(create_table).find(|(_, c)| *c == '(');
-    let body = body.and_then(|(open, _)| create_table.get(open + 1..)).unwrap_or_default();
+    let query = find_unquoted(create_table, " AS ").unwrap_or(create_table.len());
+    let open = find_unquoted(create_table, "(").filter(|open| *open < query);
+    let body = open.and_then(|open| create_table.get(open + 1..)).unwrap_or_default();
     let mut depth = 0_usize;
     let end = unquoted(body).find(|(_, c)| {
         let closes = *c == ')' && depth == 0;
@@ -127,6 +226,12 @@ pub(super) fn table_elements(create_table: &str) -> Vec<&str> {
     split_list(end.and_then(|(end, _)| body.get(..end)).unwrap_or_default())
 }
 
+/// The name of a column that a statement can read. An `EPHEMERAL` one exists only while inserting.
+pub(super) fn readable_column(element: &str) -> Option<String> {
+    let (name, rest) = split_quoted(element)?;
+    find_unquoted(rest, " EPHEMERAL").is_none().then_some(name)
+}
+
 /// The name and condition of a `CHECK` constraint. The server does not enforce an `ASSUME` one.
 pub(super) fn check_constraint(element: &str) -> Option<(String, String)> {
     let (name, rest) = split_field(element.strip_prefix("CONSTRAINT ")?);
@@ -136,9 +241,7 @@ pub(super) fn check_constraint(element: &str) -> Option<(String, String)> {
 /// The name and expression of a data-skipping index.
 pub(super) fn index(element: &str) -> Option<(String, &str)> {
     let (name, rest) = split_field(element.strip_prefix("INDEX ")?);
-    let is_type = |at: usize| rest.get(at..).is_some_and(|tail| tail.starts_with(" TYPE "));
-    let end = unquoted(rest).map(|(at, _)| at).find(|at| is_type(*at))?;
-    let expression = rest.get(..end)?;
+    let expression = rest.get(..find_unquoted(rest, " TYPE ")?)?;
     let inner = expression.strip_prefix('(').and_then(|inner| inner.strip_suffix(')'));
     Some((name?, inner.unwrap_or(expression)))
 }
@@ -204,6 +307,10 @@ mod tests {
         );
         let indexes: Vec<_> = elements.iter().filter_map(|e| index(e)).collect();
         assert_eq!(indexes, [("i".to_string(), "a"), ("j j".to_string(), "a, lower(`b'(`)")]);
-        assert_eq!(table_elements("CREATE VIEW db.v AS SELECT 1"), Vec::<&str>::new());
+        assert_eq!(table_elements("CREATE VIEW db.v AS SELECT (`a`, 1)"), Vec::<&str>::new());
+        let columns: Vec<_> = elements.iter().filter_map(|e| readable_column(e)).collect();
+        assert_eq!(columns, ["a", "INDEX x", "b'("]);
+        assert_eq!(readable_column("`e` UInt8 EPHEMERAL 5"), None);
+        assert_eq!(readable_column("`e` String COMMENT ' EPHEMERAL'"), Some("e".to_string()));
     }
 }

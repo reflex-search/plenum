@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use super::params::Floats;
 use super::values::{read_header, read_row, Fault, Type};
 use super::{access, error, explain, params, ClickHouseEngine};
 use crate::capability::{Placeholder, ReadOnlySql};
@@ -103,7 +104,7 @@ fn a_value_of_a_dynamic_type_never_loses_digits() {
         ("18446744073709551615", json!(u64::MAX)),
         ("1.5", json!(1.5)),
         ("100", json!(100)),
-        ("1.10", json!(1.1)),
+        ("1.10", Value::Number("1.10".parse().unwrap())),
         ("0.12345678901234567890123", json!("0.12345678901234567890123")),
         (
             "170141183460469231731687303715884105727",
@@ -151,7 +152,8 @@ fn a_header_is_a_list_of_names() {
 
 fn bind(data_type: &str, value: Value) -> Result<String> {
     let placeholder = Placeholder { name: "p".to_string(), data_type: data_type.to_string() };
-    params::bind(&[placeholder], &[value]).map(|mut bound| bound.remove(0).1)
+    params::bind(&[placeholder], &[value], &mut Floats::default())
+        .map(|mut bound| bound.remove(0).1)
 }
 
 #[test]
@@ -191,6 +193,20 @@ fn parameters_are_written_as_the_server_reads_them() {
         ),
         ("Enum8('a' = 1)", json!("a"), "a"),
         ("Identifier", json!("users"), "users"),
+        ("INT", json!(2_147_483_647), "2147483647"),
+        ("int  Unsigned", json!(4_294_967_295_u32), "4294967295"),
+        ("numeric(5, 2)", json!("1.23"), "1.23"),
+        ("VARCHAR(2)", json!("abc"), "abc"),
+        ("Float32", json!("0.1"), "0.1"),
+        ("Float64", json!(1e300), "1e+300"),
+        ("Float64", json!("-inf"), "-inf"),
+        ("IntervalDay", json!(3), "3"),
+        ("Date", json!("2000-02-29"), "2000-02-29"),
+        ("DateTime", json!("2024-02-29"), "2024-02-29"),
+        ("DateTime('UTC')", json!("1970-01-01T00:00:00"), "1970-01-01T00:00:00"),
+        ("DateTime(3)", json!("2024-02-29 23:59:59.123"), "2024-02-29 23:59:59.123"),
+        ("Time", json!("-999:59:59"), "-999:59:59"),
+        ("Time64(1)", json!("01:02:03.4"), "01:02:03.4"),
     ] {
         assert_eq!(bind(data_type, value).unwrap(), expected, "{data_type}");
     }
@@ -227,6 +243,58 @@ fn a_value_that_the_server_would_change_to_make_it_fit_is_refused() {
         ("Float32", json!(1e300)),
         ("String", Value::Null),
         ("UInt8", json!([1])),
+        ("INT", json!(4_294_967_299_u64)),
+        ("BIGINT", json!(9_223_372_036_854_775_809_u64)),
+        ("TINYINT", json!(300)),
+        ("tinyint  signed", json!(300)),
+        ("YEAR", json!(70_000)),
+        ("INT(11)", json!(1)),
+        ("Array(INT)", json!([4_294_967_299_u64])),
+        ("DEC(5, 2)", json!("1.239")),
+        ("NUMERIC(5, 2)", json!("1.239")),
+        ("decimal(5,2)", json!("1.239")),
+        ("Decimal", json!("1.5")),
+        ("Decimal(5, x)", json!("1")),
+        ("FLOAT", json!(16_777_217)),
+        ("FLOAT", json!("16777217")),
+        ("Float64", json!("1e999")),
+        ("Float64", json!("9007199254740993")),
+        ("IntervalDay", json!("9223372036854775808")),
+        ("Date", json!("2024-02-31")),
+        ("Date", json!("2023-02-29")),
+        ("Date", json!("2100-02-29")),
+        ("Date", json!("2024-04-31")),
+        ("Date", json!("2024-13-01")),
+        ("Date", json!("2024-00-10")),
+        ("Date", json!("2024-01-00")),
+        ("Date", json!("2024-1-10x")),
+        ("Date", json!("2024-01-01 00:00:00")),
+        ("Date32", json!("2024-02-30")),
+        ("TIMESTAMP", json!("1960-01-01 00:00:00")),
+        ("DateTime", json!("1970-01-01 00:00:00")),
+        ("DateTime", json!("2106-02-06 23:59:59")),
+        ("DateTime", json!("2024-02-31 00:00:00")),
+        ("DateTime", json!("2024-01-01 24:00:00")),
+        ("DateTime", json!("2024-01-01 00:60:00")),
+        ("DateTime", json!("2024-01-01 00:00:60")),
+        ("DateTime", json!("2024-01-01 00:00")),
+        ("DateTime", json!("2024-01-01x00:00:00")),
+        ("DateTime", json!("2024-01-01 00:00:00.5")),
+        ("DateTime(1)", json!("2024-01-01 00:00:00.55")),
+        ("DateTime64(3)", json!("2024-13-45 25:61:00")),
+        ("DateTime64(3)", json!("2299-12-31 23:59:59")),
+        ("DateTime64(3)", json!("2024-01-01 00:00:00.")),
+        ("Time", json!("10:11")),
+        ("Time", json!("25:61:00")),
+        ("Time", json!("1000:00:00")),
+        ("Time64(3)", json!("10:11:12.1234")),
+        ("int32", json!(1)),
+        ("JSON", json!({"a": "2024-02-31"})),
+        ("Dynamic", json!("1.10")),
+        ("Variant(UInt8, String)", json!("300")),
+        ("BFloat16", json!(1.1)),
+        ("Point", json!("(1, 2)")),
+        ("Nested(a INT)", json!([])),
     ] {
         let message = bind(data_type, value.clone()).unwrap_err().message();
         assert!(message.contains(&format!("{{p:{data_type}}}")), "{message}");
@@ -234,9 +302,32 @@ fn a_value_that_the_server_would_change_to_make_it_fit_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn a_float_that_the_server_reads_as_another_number_is_refused() {
+    let check = |read: &'static str| async move {
+        let floats = "[\"single\",\"double\"]\n[\"Array(Float32)\",\"Array(Float64)\"]\n";
+        let answers = vec![
+            server_info(1),
+            ok(&format!("{floats}{read}\n")),
+            ok("[\"a\"]\n[\"UInt8\"]\n[1]\n"),
+        ];
+        let sql = "SELECT { a: Array(Float64) }, { b: Float32 }, { c: Float64 }";
+        let sql = ReadOnlySql::check(sql, DatabaseType::ClickHouse).unwrap();
+        let values = [json!([1.239, 2]), json!(0.1), json!("nan")];
+        let port = server(answers).await.0;
+        ClickHouseEngine::execute(&config(port), &sql, &values, &Capabilities::default()).await
+    };
+    assert_eq!(check("[[0.1],[1.239]]").await.unwrap().rows.len(), 1);
+    for changed in ["[[0.1],[1.2389999999999999]]", "[[0.2],[1.239]]", "[[0.1],[]]"] {
+        let error = check(changed).await.unwrap_err();
+        assert_eq!(error.error_code(), "INVALID_INPUT");
+        assert!(error.message().contains("toFloat64") && !error.message().contains("1.2"));
+    }
+}
+
 #[test]
 fn the_number_of_parameters_must_match() {
-    let error = params::bind(&[], &[json!(1)]).unwrap_err();
+    let error = params::bind(&[], &[json!(1)], &mut Floats::default()).unwrap_err();
     assert_eq!(error.error_code(), "INVALID_INPUT");
     assert!(error.message().contains("expects 0 parameters, got 1"), "{error}");
 }
@@ -247,6 +338,17 @@ fn errors_get_the_code_that_says_what_to_do() {
         ("Code: 159. DB::Exception: Timeout exceeded: elapsed 1 s", "QUERY_TIMEOUT"),
         ("Code: 160. DB::Exception: Estimated query execution time is too long", "QUERY_TIMEOUT"),
         ("Code: 60. DB::Exception: Unknown table", "QUERY_FAILED"),
+        ("Code: 15. DB::Exception: x", "QUERY_FAILED"),
+        ("Code: 1590. DB::Exception: x", "QUERY_FAILED"),
+        (
+            "Code: 159. DB::Exception: Timeout. (TIMEOUT_EXCEEDED) (version 25.8.1.1 (official))",
+            "QUERY_TIMEOUT",
+        ),
+        (
+            "Code: 159. zzz (TIMEOUT_EXCEEDED) (version 1): while executing. \
+             (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 25.8.1.1 (official))",
+            "QUERY_FAILED",
+        ),
     ] {
         assert_eq!(error::failed_query(message).error_code(), code, "{message}");
     }
@@ -269,6 +371,7 @@ fn the_servers_error_is_found_in_an_answer_that_was_already_started() {
         "Code: 1. DB::Exception: x",
         "[1]\n__exception__\nCode: 1. DB::Exception: x\n",
         "[]\n[]\n[\"Code: 1. DB::Exception: x\"]\n",
+        "[1,\"a\\nCode: 2. y\"]\nCode: 1. DB::Exception: x\n",
     ] {
         assert_eq!(error::server_message(answer), "Code: 1. DB::Exception: x");
     }
@@ -399,7 +502,7 @@ async fn an_error_after_the_first_rows_is_never_a_partial_success() {
 #[tokio::test]
 async fn an_error_row_of_a_text_column_is_an_error_where_the_server_sends_them_so() {
     let body = "[\"a\"]\n[\"String\"]\n[\"x\"]\n[\"Code: 395. DB::Exception: boom.\"]\n";
-    let answers = vec![refused(164, "READONLY"), server_info(1), ok(body)];
+    let answers = vec![refused(164, "READONLY"), server_info(1), changed_settings(""), ok(body)];
     let error = run(answers, "SELECT a FROM t", Capabilities::default()).await.unwrap_err();
     assert!(error.message().contains("boom"), "{error}");
 
@@ -445,17 +548,35 @@ async fn every_request_is_read_only_and_keeps_the_password_out_of_the_url() {
     assert!(requests[1].contains("SELECT { id: UInt8 }"), "{}", requests[1]);
 }
 
+fn changed_settings(rows: &str) -> String {
+    ok(&format!("[\"name\",\"value\"]\n[\"String\",\"String\"]\n{rows}"))
+}
+
+#[tokio::test]
+async fn a_profile_that_fixes_a_setting_that_hides_rows_is_refused() {
+    for (name, value) in [("distinct_overflow_mode", "break"), ("limit", "1")] {
+        let rows = format!("[\"readonly\",\"1\"]\n[\"{name}\",\"{value}\"]\n");
+        let answers = vec![refused(164, "READONLY"), server_info(1), changed_settings(&rows)];
+        let error = run(answers, "SELECT 1", Capabilities::default()).await.unwrap_err();
+        assert_eq!(error.error_code(), "ENGINE_ERROR");
+        assert!(error.message().contains(&format!("'{name}'")), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn a_server_that_is_read_only_by_its_profile_is_used_as_it_is() {
     let body = "[\"a\"]\n[\"UInt8\"]\n";
     for (level, sends_settings) in [(1, false), (2, true)] {
-        let answers = vec![refused(164, "READONLY"), server_info(level), ok(body)];
+        let mut answers = vec![refused(164, "READONLY"), server_info(level), ok(body)];
+        if !sends_settings {
+            answers.insert(2, changed_settings("[\"limit\",\"0\"]\n"));
+        }
         let (port, requests) = server(answers).await;
         let sql = ReadOnlySql::check("SELECT 1", DatabaseType::ClickHouse).unwrap();
         ClickHouseEngine::execute(&config(port), &sql, &[], &Capabilities::default())
             .await
             .unwrap();
-        let last = requests.lock().unwrap()[2].clone();
+        let last = requests.lock().unwrap().last().unwrap().clone();
         assert!(!last.contains("readonly=1"), "{last}");
         assert_eq!(last.contains("dialect=clickhouse"), sends_settings, "{last}");
     }

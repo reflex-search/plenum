@@ -12,7 +12,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use serde_json::Value;
 
-use super::error::{connection_error, describe, server_code, READONLY};
+use super::error::{connection_error, describe, is_read_only_refusal};
 use super::rows::Rows;
 use super::sql;
 use crate::engine::{ConnectionConfig, SslMode, TlsConfig};
@@ -20,21 +20,36 @@ use crate::error::{PlenumError, Result};
 
 const READ_ONLY: (&str, &str) = ("readonly", "1");
 
-/// What a profile could set otherwise, and thereby change what Plenum checks, reads or can stop.
-///
-/// The overflow modes would end a query early and call the partial result a success. A direct
-/// `SELECT` from a queue table would consume its messages.
+/// What a profile could set otherwise, and thereby change what is read or call a partial result a
+/// success. Every overflow mode can end a query early. A direct `SELECT` from a queue table would
+/// consume its messages.
+const REQUIRED: &[(&str, &str)] = &[
+    ("dialect", "clickhouse"),
+    ("distinct_overflow_mode", "throw"),
+    ("group_by_overflow_mode", "throw"),
+    ("join_overflow_mode", "throw"),
+    ("limit", "0"),
+    ("offset", "0"),
+    ("read_overflow_mode", "throw"),
+    ("read_overflow_mode_leaf", "throw"),
+    ("result_overflow_mode", "throw"),
+    ("set_overflow_mode", "throw"),
+    ("skip_unavailable_shards", "0"),
+    ("sort_overflow_mode", "throw"),
+    ("stream_like_engine_allow_direct_select", "0"),
+    ("timeout_overflow_mode", "throw"),
+    ("timeout_overflow_mode_leaf", "throw"),
+    ("transfer_overflow_mode", "throw"),
+];
+
+/// How a query ends and how its answer is written.
 const SETTINGS: &[(&str, &str)] = &[
     ("cancel_http_readonly_queries_on_client_close", "1"),
-    ("dialect", "clickhouse"),
     ("http_write_exception_in_output_format", "0"),
     ("output_format_decimal_trailing_zeros", "1"),
     ("output_format_json_quote_64bit_integers", "0"),
     ("output_format_json_validate_utf8", "0"),
-    ("stream_like_engine_allow_direct_select", "0"),
-    ("read_overflow_mode", "throw"),
-    ("result_overflow_mode", "throw"),
-    ("timeout_overflow_mode", "throw"),
+    ("precise_float_parsing", "1"),
 ];
 
 /// A client whose requests the server runs in read-only mode.
@@ -51,19 +66,23 @@ impl Session {
     /// Connect and make the server confirm that it is in read-only mode.
     ///
     /// A server whose profile is already read-only refuses changes to its settings. `readonly = 1`
-    /// then refuses all of them and `2` only `readonly` itself; both refuse every write.
+    /// then refuses all of them and `2` only `readonly` itself; both refuse every write. A profile
+    /// that keeps Plenum from setting what is [`REQUIRED`] must have those values itself.
     pub(super) async fn open(config: &ConnectionConfig) -> Result<Self> {
         let bare = client(config)?;
-        let tuned = with_settings(bare.clone(), SETTINGS);
+        let tuned = with_settings(with_settings(bare.clone(), REQUIRED), SETTINGS);
         let read_only = with_settings(tuned.clone(), &[READ_ONLY]);
         let refusal = match server_info(&read_only).await {
             Ok((1, info)) => return Ok(Self::new(read_only, true, info)),
             Ok(_) => "the server did not apply it".to_string(),
-            Err(e) if server_code(&e) == Some(READONLY) => describe(&e),
+            Err(e) if is_read_only_refusal(&e) => describe(&e),
             Err(e) => return Err(connection_error(&e)),
         };
         match server_info(&bare).await.map_err(|e| connection_error(&e))? {
-            (1, info) => Ok(Self::new(bare, false, info)),
+            (1, info) => {
+                require_settings(&bare).await?;
+                Ok(Self::new(bare, false, info))
+            }
             (2, info) => Ok(Self::new(tuned, true, info)),
             _ => Err(PlenumError::engine_error(
                 "clickhouse",
@@ -106,6 +125,26 @@ async fn server_info(client: &Client) -> std::result::Result<(u64, [String; 3]),
         }
         _ => Err(Error::BadResponse("unexpected server information".to_string())),
     }
+}
+
+/// For a profile whose settings cannot be changed.
+async fn require_settings(client: &Client) -> Result<()> {
+    let failed = |e: Error| connection_error(&e);
+    let mut rows =
+        Rows::open(client.query_raw(sql::CHANGED_SETTINGS), true).await.map_err(failed)?;
+    while let Some(row) = rows.next().await.map_err(failed)? {
+        let [Value::String(name), Value::String(value)] = row.as_slice() else { continue };
+        if REQUIRED.iter().any(|(required, wanted)| required == name && wanted != value) {
+            return Err(PlenumError::engine_error(
+                "clickhouse",
+                format!(
+                    "The user's profile sets '{name}' and forbids changing it, so a result could \
+                     be incomplete without an error. Remove that setting from the profile"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn with_settings(client: Client, settings: &[(&str, &str)]) -> Client {

@@ -45,7 +45,7 @@ PostgreSQL values with a JSON form of their own are read in binary. When a resul
 
 SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop. ClickHouse gets the same limit on both sides, and closing the connection ends the query.
 
-ClickHouse has no session: every HTTP request carries `readonly=1`, and Plenum first asks the server to confirm it. A user whose profile is already read-only may be forbidden to send settings. With `readonly = 1` in the profile, Plenum then sends none, so only its own deadline ends a slow call and the server may keep working on the query.
+ClickHouse has no session: every HTTP request carries `readonly=1`, and Plenum first asks the server to confirm it. A user whose profile is already read-only may be forbidden to send settings. With `readonly = 1` in the profile, Plenum then sends none. It refuses the user if the profile lets a query end early and count as complete, and only its own deadline ends a slow call and the server may keep working on the query.
 
 ## Config
 
