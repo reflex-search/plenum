@@ -122,6 +122,10 @@ pub struct TimeOnlyResult {
     /// Query execution time in milliseconds
     pub execution_ms: u64,
 
-    /// Number of rows that matched the query
+    /// Number of rows that matched the query, up to its limits
     pub rows_matched: usize,
+
+    /// Whether a limit cut the rows, so more matched than were counted; present when true
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rows_truncated: bool,
 }
