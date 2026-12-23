@@ -35,9 +35,11 @@ Each engine then opens a read-only session or file as a second barrier. `SECURIT
 
 ## Engines
 
-PostgreSQL, MySQL, SQLite and DuckDB each have a folder in `src/engine/` that implements `DatabaseEngine`: validate, introspect, execute. Engines share result types and nothing else. Only `src/engine/mod.rs` names the concrete engines.
+PostgreSQL, MySQL, SQLite, DuckDB and ClickHouse each have a folder in `src/engine/` that implements `DatabaseEngine`: validate, introspect, execute. Engines share result types and nothing else. Only `src/engine/mod.rs` names the concrete engines.
 
-SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop.
+SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop. ClickHouse gets the same limit on both sides, and closing the connection ends the query.
+
+ClickHouse has no session: every HTTP request carries `readonly=1`, and Plenum first asks the server to confirm it. A user whose profile is already read-only may be forbidden to send settings. With `readonly = 1` in the profile, Plenum then sends none, so only its own deadline ends a slow call and the server may keep working on the query.
 
 ## Config
 

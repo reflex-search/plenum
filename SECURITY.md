@@ -18,9 +18,10 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 
 - **PostgreSQL:** a role with only `CONNECT`, `USAGE` and `SELECT`. Not a superuser, and not a member of `pg_write_server_files`, `pg_execute_server_program` or `pg_signal_backend`.
 - **MySQL:** a user with only `SELECT` (and `SHOW VIEW`). In particular, no `FILE`.
+- **ClickHouse:** a user with only `SELECT` on the databases it needs. The server's `readonly` mode does not stop `BACKUP`, `KILL` or `SYSTEM STOP MERGES`, so do not grant them.
 - **SQLite and DuckDB:** file permissions that deny writing.
 
-Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can.
+Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can. On ClickHouse, functions that name a file, URL or other server are refused, but tables, views and dictionaries that someone defined over such a source can be read.
 
 ## How the check works
 
@@ -28,7 +29,7 @@ The SQL is split into tokens by the engine's own lexical rules and judged on tho
 
 What supports it:
 
-- tests for every bypass found so far, run against real PostgreSQL and MySQL servers in `tests/live_read_only.rs`
+- tests for every bypass found so far, run against real PostgreSQL, MySQL and ClickHouse servers in `tests/live_read_only.rs`
 - random statements run against a writable SQLite database in `tests/read_only_properties.rs`, which must never change it
 - Kani proofs that splitting off one token never panics, always advances and stays inside the text, for every input of up to 8 bytes
 

@@ -19,10 +19,10 @@ Plenum is exposed via a local MCP (Model Context Protocol) server, making it sea
 ## Key Features
 
 - **Agent-First Design**: JSON-only output, no interactive UX, deterministic behavior
-- **Vendor-Specific SQL**: No query abstraction layer - PostgreSQL SQL ≠ MySQL SQL ≠ SQLite SQL ≠ DuckDB SQL
+- **Vendor-Specific SQL**: No query abstraction layer - PostgreSQL SQL ≠ MySQL SQL ≠ SQLite SQL ≠ DuckDB SQL ≠ ClickHouse SQL
 - **Strictly Read-Only**: SQL that could write is refused, with no flag to allow it. Use it with a [database user that cannot write](SECURITY.md)
 - **Stateless Execution**: No persistent connections, no caching, no implicit state
-- **Four Database Engines**: PostgreSQL, MySQL, SQLite, and DuckDB support (first-class, equally constrained)
+- **Five Database Engines**: PostgreSQL, MySQL, SQLite, DuckDB, and ClickHouse support (first-class, equally constrained)
 
 ## Installation
 
@@ -119,19 +119,19 @@ Manage database connection configurations (interactive or non-interactive).
 | `--list` | — | List saved connections for the project as JSON (no secrets emitted) |
 | `--name <NAME>` | `"default"` | Connection name |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
-| `--engine <ENGINE>` | — | Database engine: `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `--host <HOST>` | — | Hostname (postgres/mysql) |
-| `--port <PORT>` | — | Port (postgres/mysql) |
-| `--user <USER>` | — | Username (postgres/mysql) |
-| `--password <PASSWORD>` | — | Password (postgres/mysql; visible in process list — prefer `--password-env`) |
+| `--engine <ENGINE>` | — | Database engine: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
+| `--host <HOST>` | — | Hostname (postgres/mysql/clickhouse) |
+| `--port <PORT>` | — | Port (postgres/mysql/clickhouse) |
+| `--user <USER>` | — | Username (postgres/mysql/clickhouse) |
+| `--password <PASSWORD>` | — | Password (postgres/mysql/clickhouse; visible in process list — prefer `--password-env`) |
 | `--password-env <VAR>` | — | Name of an environment variable whose value is the password |
 | `--password-command <CMD>` | — | Shell command (`sh -c`) whose stdout is used as the password at connection time |
 | `--keychain-service <SVC>` | — | OS keychain service name (pair with `--keychain-account`) |
 | `--keychain-account <ACCT>` | — | OS keychain account name (pair with `--keychain-service`) |
-| `--database <DATABASE>` | — | Database name (postgres/mysql) |
+| `--database <DATABASE>` | — | Database name (postgres/mysql/clickhouse) |
 | `--file <FILE>` | — | SQLite/DuckDB file path |
 | `--save <LOCATION>` | — | Save location: `local` (`.plenum/config.json`) or `global` (`~/.config/plenum/connections.json`) |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse) |
 | `--ssl-ca <PATH>` | — | PEM CA certificate for TLS verification (required for `verify-ca`/`verify-full`) |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
@@ -168,6 +168,11 @@ plenum connect --name dev --engine sqlite --file ./dev.db --save local
 
 # Save a DuckDB connection
 plenum connect --name analytics --engine duckdb --file ./analytics.duckdb --save local
+
+# Save a ClickHouse connection (its HTTP port, here with TLS)
+plenum connect --name events --engine clickhouse --host ch.example.com \
+  --port 8443 --user readonly --password-env CH_PASSWORD --database logs \
+  --ssl-mode verify-full --ssl-ca /etc/ssl/certs/ca.pem --save local
 
 # Test a connection without saving
 plenum connect --engine postgres --host localhost --user dev \
@@ -218,10 +223,10 @@ Inspect database schema and return structured JSON.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `sqlite:`, `duckdb:` |
+| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS), `sqlite:`, `duckdb:` |
 | `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
-| `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, or `duckdb` |
+| `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
 | `--host <HOST>` | — | Host override. Needs a password flag too: a saved password is never sent to another server |
 | `--port <PORT>` | — | Port override. Needs a password flag too |
 | `--user <USER>` | — | Username override |
@@ -229,7 +234,7 @@ Inspect database schema and return structured JSON.
 | `--password-env <VAR>`, `--password-command <CMD>`, `--keychain-service` with `--keychain-account` | — | Password by reference, as in `connect` |
 | `--database <DATABASE>` | — | Database override |
 | `--file <FILE>` | — | SQLite/DuckDB file override |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse) |
 | `--ssl-ca <PATH>` | — | PEM CA certificate (required for `verify-ca`/`verify-full`) |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (pair with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (pair with `--ssl-cert`) |
@@ -248,7 +253,7 @@ Give exactly one operation.
 | `--table <TABLE>` | — | Return full details for a specific table |
 | `--view <VIEW>` | — | Return details for a specific view |
 | `--target-database <DB>` | — | Switch to a different database before introspecting |
-| `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB) |
+| `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB/ClickHouse) |
 | `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys) |
 | `--diff-against-project-path <PATH>` | current project | Project path for the `--diff-against` connection (for cross-project comparison) |
 
@@ -331,7 +336,7 @@ plenum query --name prod --sql "
 " --max-rows 50
 ```
 
-Useful flags: `--param` binds one value to the next placeholder (repeat it), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
 
 **Read-Only Enforcement:**
 - ✅ SELECT queries are permitted
@@ -471,8 +476,8 @@ Validates and persists a database connection **by credential reference**. Inline
 
 | Field | Description |
 |-------|-------------|
-| `engine` | `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `host`, `port`, `user`, `database` | Server coordinates (postgres/mysql) |
+| `engine` | `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
+| `host`, `port`, `user`, `database` | Server coordinates (postgres/mysql/clickhouse) |
 | `file` | File path (sqlite/duckdb) |
 | `password_env` | Name of env var holding the password |
 | `keychain_service` + `keychain_account` | OS keychain lookup pair (both required together) |
@@ -531,6 +536,7 @@ Plenum uses native, engine-specific drivers (NOT sqlx):
 - **MySQL**: `mysql_async`
 - **SQLite**: `rusqlite`
 - **DuckDB**: `duckdb`
+- **ClickHouse**: `clickhouse`
 
 This ensures maximum isolation between engines and preserves vendor-specific behavior.
 
