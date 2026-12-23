@@ -73,7 +73,8 @@ mysql_async = { version = "0.37", default-features = false, features = ["default
 rusqlite = { version = "0.41", features = ["bundled"], optional = true }  # SQLite native driver with bundled lib
 duckdb = { version = "1.20000.1", features = ["bundled"], optional = true }  # >=1.20000.1 carries duckdb-rs #923 (aarch64 static-extension link fix); 1.20000.0 is broken there (#920), so do not drop below 1.20000.1
 # HTTP client for ClickHouse. Without its default features it neither compresses nor speaks TLS;
-# hyper-util and hyper-tls, which it uses itself, give it a connector with Plenum's own TLS options.
+# hyper-util, which it uses itself, and hyper-tls, which it offers as an option, give it a connector
+# with Plenum's own TLS options.
 clickhouse = { version = "0.15.3", default-features = false, optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "tokio"], optional = true }
 hyper-tls = { version = "0.6", optional = true }
