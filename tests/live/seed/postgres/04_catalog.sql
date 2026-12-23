@@ -73,6 +73,40 @@ CREATE FOREIGN DATA WRAPPER plenum_nowhere;
 CREATE SERVER plenum_nowhere FOREIGN DATA WRAPPER plenum_nowhere;
 CREATE FOREIGN TABLE remote_prices (sku text NOT NULL, price numeric(8, 2)) SERVER plenum_nowhere;
 
+-- A type can take NOT NULL from a domain below it. A view keeps the type but
+-- not the promise: the outer join gives NULL.
+CREATE DOMAIN filled AS text NOT NULL;
+CREATE DOMAIN filled_short AS filled CHECK (length(VALUE) < 10);
+CREATE DOMAIN filled_code AS filled_short;
+CREATE TABLE seats (
+    room  integer NOT NULL,
+    place integer NOT NULL,
+    label filled_code,
+    PRIMARY KEY (place, room)
+);
+CREATE VIEW v_seat_labels AS
+SELECT seats.label FROM products LEFT JOIN seats ON seats.room = products.id;
+
+CREATE TABLE bookings (
+    room  integer NOT NULL,
+    place integer NOT NULL,
+    price integer NOT NULL,
+    PRIMARY KEY (place, room),
+    CONSTRAINT ck_bookings CHECK (price > place),
+    CONSTRAINT fk_bookings FOREIGN KEY (place, room) REFERENCES seats (place, room)
+);
+INSERT INTO seats VALUES (1, 1, 'a'), (2, 1, 'b');
+INSERT INTO bookings VALUES (1, 1, 5), (2, 1, 5);
+-- Fails because of the equal prices, and leaves an index that guarantees nothing.
+\set ON_ERROR_STOP off
+CREATE UNIQUE INDEX CONCURRENTLY bookings_price ON bookings (price);
+\set ON_ERROR_STOP on
+
+-- A role that may read single columns.
+CREATE ROLE plenum_column_reader LOGIN PASSWORD 'plenum_pw';
+GRANT USAGE ON SCHEMA public TO plenum_column_reader;
+GRANT SELECT (room) ON bookings TO plenum_column_reader;
+
 -- The kind of role Plenum should be given: it can read and nothing else.
 CREATE ROLE plenum_reader LOGIN PASSWORD 'plenum_pw';
 GRANT USAGE ON SCHEMA public, analytics TO plenum_reader;

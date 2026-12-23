@@ -96,6 +96,7 @@ fn list_indexes(conn: &Connection, schema: &str, table: Option<&str>) -> Result<
             table: row.get(1)?,
             unique: row.get(2)?,
             partial: false,
+            invalid: false,
             columns,
         })
     })
@@ -131,6 +132,7 @@ fn table_details(
         },
         comment,
         row_estimate,
+        incomplete: false,
     })
 }
 
@@ -192,11 +194,12 @@ fn table_indexes(conn: &Connection, schema: &str, table: &str) -> Result<Vec<Ind
     let indexes = list_indexes(conn, schema, Some(table))?;
     Ok(indexes
         .into_iter()
-        .map(|IndexSummary { name, unique, partial, columns, .. }| IndexInfo {
+        .map(|IndexSummary { name, unique, partial, invalid, columns, .. }| IndexInfo {
             name,
             columns,
             unique,
             partial,
+            invalid,
         })
         .collect())
 }
@@ -213,6 +216,7 @@ fn view_details(conn: &Connection, schema: &str, name: &str) -> Result<ViewInfo>
         definition,
         materialized: false,
         columns: columns(conn, schema, name)?,
+        incomplete: false,
     })
 }
 

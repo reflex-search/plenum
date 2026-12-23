@@ -916,6 +916,59 @@ fn postgres16_introspect_every_kind_of_relation() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The catalog shows every column and key, also to a role that may read only some columns.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_with_rights_to_single_columns() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home("column-rights");
+    let reader = format!(
+        "postgres://plenum_column_reader:plenum_pw@{}:{}/{}",
+        parts.host, parts.port, parts.database
+    );
+    let table = introspect_data(&home, &reader, &["--table", "bookings"])["table"].clone();
+    assert_eq!(table, introspect_data(&home, &dsn, &["--table", "bookings"])["table"]);
+    assert_eq!(table["columns"].as_array().map(Vec::len), Some(3), "{table}");
+    assert_eq!(table["primary_key"], json!(["place", "room"]));
+    assert_eq!(table["foreign_keys"][0]["columns"], json!(["place", "room"]));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A unique index that could not be built promises nothing.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_invalid_index_is_not_unique() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("invalid-index");
+    let table = introspect_data(&home, &dsn, &["--table", "bookings"])["table"].clone();
+    let expected =
+        json!({"name": "bookings_price", "columns": ["price"], "unique": false, "invalid": true});
+    assert_eq!(table["indexes"], json!([expected]));
+
+    let mut listed = expected;
+    listed["table"] = json!("bookings");
+    let args = ["--list-indexes", "bookings"];
+    assert_eq!(introspect_data(&home, &dsn, &args)["indexes"], json!([listed]));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `NOT NULL` counts from any domain below the type, but not in a view, which can still give NULL.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_not_null_from_nested_domains() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("nested-domains");
+    let table = introspect_data(&home, &dsn, &["--table", "seats"])["table"].clone();
+    assert_eq!(column(&table, "label")["nullable"], json!(false), "{table}");
+    let view = introspect_data(&home, &dsn, &["--view", "v_seat_labels"])["view"].clone();
+    assert_eq!(column(&view, "label")["nullable"], json!(true), "{view}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// `--describe-schema` is `--table` and `--view` for every name in the lists, and a role that can
 /// only read sees all of it.
 #[test]

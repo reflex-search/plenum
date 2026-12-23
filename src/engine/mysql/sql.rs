@@ -66,15 +66,17 @@ pub(super) const COLUMNS: &str = "
     WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     ORDER BY table_name, ordinal_position";
 
-/// `?` schema, then the table or `NULL` for every table, twice. One row per key column.
+/// `?` schema, then the table or `NULL` for every table, twice. One row per key column. Unlike
+/// `key_column_usage`, this view does not leave out the key columns the user may not read.
 pub(super) const PRIMARY_KEYS: &str = "
     SELECT table_name, column_name
-    FROM information_schema.key_column_usage
+    FROM information_schema.statistics
     WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
-    AND constraint_name = 'PRIMARY'
-    ORDER BY table_name, ordinal_position";
+    AND index_name = 'PRIMARY'
+    ORDER BY table_name, seq_in_index";
 
-/// `?` schema, then the table or `NULL` for every table, twice. One row per key column.
+/// `?` schema, then the table or `NULL` for every table, twice. One row per key column, without
+/// the columns the user may not read.
 pub(super) const FOREIGN_KEYS: &str = "
     SELECT table_name, constraint_name, column_name,
            NULLIF(referenced_table_schema, table_schema),
@@ -115,6 +117,12 @@ pub(super) fn set_max_execution_time(limit: Duration) -> String {
 
 pub(super) fn explain_json(statement: &str) -> String {
     format!("EXPLAIN FORMAT=JSON {statement}")
+}
+
+/// To be prepared, never run. The server refuses it to a user who may not read every column, but
+/// does not look at `INVISIBLE` ones.
+pub(super) fn every_column(schema: &str, table: &str) -> String {
+    format!("SELECT * FROM `{}`.`{}`", schema.replace('`', "``"), table.replace('`', "``"))
 }
 
 pub(super) const GRANTS: &str = "SHOW GRANTS";

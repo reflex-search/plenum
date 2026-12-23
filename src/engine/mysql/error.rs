@@ -5,6 +5,8 @@ use mysql_async::Error;
 use crate::error::PlenumError;
 
 const QUERY_TIMEOUT: u16 = 3024;
+const TABLE_ACCESS_DENIED: u16 = 1142;
+const COLUMN_ACCESS_DENIED: u16 = 1143;
 const NOT_PREPARABLE: u16 = 1295;
 
 pub(super) fn connection_error(action: &str, e: &Error) -> PlenumError {
@@ -29,6 +31,11 @@ pub(super) fn query_error(action: &str, e: &Error) -> PlenumError {
 /// The server parsed the statement, but only the text protocol can run it.
 pub(super) fn is_not_preparable(e: &Error) -> bool {
     server_code(e) == Some(NOT_PREPARABLE)
+}
+
+/// The user lacks a right on a table or on one of its columns.
+pub(super) fn is_access_denied(e: &Error) -> bool {
+    matches!(server_code(e), Some(TABLE_ACCESS_DENIED | COLUMN_ACCESS_DENIED))
 }
 
 const fn server_code(e: &Error) -> Option<u16> {

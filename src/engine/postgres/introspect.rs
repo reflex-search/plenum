@@ -144,6 +144,7 @@ async fn tables(
                 check_constraints: checks.remove(&name).unwrap_or_default(),
                 comment: column(row, 1, "table comment")?,
                 row_estimate: Some(estimate).filter(|rows| *rows >= 0),
+                incomplete: false,
                 name,
             })
         })
@@ -163,6 +164,7 @@ async fn views(client: &Client, schema: &str, view: Option<&str>) -> Result<Vec<
                 definition: column(row, 2, "view definition")?,
                 materialized: column(row, 1, "view kind")?,
                 columns: columns.remove(&name).unwrap_or_default(),
+                incomplete: false,
                 name,
             })
         })
@@ -216,6 +218,7 @@ fn index(row: &Row) -> Result<IndexInfo> {
         columns: column(row, 2, "index columns")?,
         unique: column(row, 3, "unique flag")?,
         partial: column(row, 4, "partial flag")?,
+        invalid: column(row, 5, "invalid flag")?,
     })
 }
 
@@ -225,9 +228,9 @@ async fn indexes(client: &Client, schema: &str, table: Option<&str>) -> Result<V
         .await?
         .iter()
         .map(|row| {
-            let IndexInfo { name, columns, unique, partial } = index(row)?;
+            let IndexInfo { name, columns, unique, partial, invalid } = index(row)?;
             let table = column(row, 0, "table name")?;
-            Ok(IndexSummary { name, table, unique, partial, columns })
+            Ok(IndexSummary { name, table, unique, partial, invalid, columns })
         })
         .collect()
 }

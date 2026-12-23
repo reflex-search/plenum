@@ -50,8 +50,9 @@ pub(super) async fn run(
             let fields = TableFields { columns: false, ..TableFields::all() };
             let tables = tables(session, database()?, table.as_deref(), &fields).await?;
             let summaries = |TableInfo { name: table, indexes, .. }: TableInfo| {
-                indexes.into_iter().map(move |IndexInfo { name, columns, unique, partial }| {
-                    IndexSummary { name, table: table.clone(), unique, partial, columns }
+                indexes.into_iter().map(move |index| {
+                    let IndexInfo { name, columns, unique, partial, invalid } = index;
+                    IndexSummary { name, table: table.clone(), unique, partial, invalid, columns }
                 })
             };
             let indexes = tables.into_iter().flat_map(summaries).collect();
@@ -128,7 +129,13 @@ fn optional_text(value: &Value) -> Option<String> {
 /// Data-skipping indexes never enforce that values are unique, and cover every row.
 fn index_info(element: &str) -> Option<IndexInfo> {
     let (name, expression) = index(element)?;
-    Some(IndexInfo { name, columns: key_parts(expression), unique: false, partial: false })
+    Some(IndexInfo {
+        name,
+        columns: key_parts(expression),
+        unique: false,
+        partial: false,
+        invalid: false,
+    })
 }
 
 /// One table, or every table when `name` is `None`.
@@ -160,6 +167,7 @@ async fn tables(
                 .collect(),
             comment: optional_text(comment),
             row_estimate: row_estimate.as_i64(),
+            incomplete: false,
             name,
         }
     };
@@ -177,6 +185,7 @@ async fn views(session: &Session, database: &str, name: Option<&str>) -> Result<
             definition: optional_text(definition),
             materialized: materialized.as_i64() == Some(1),
             columns: columns.remove(&name).unwrap_or_default(),
+            incomplete: false,
             name,
         }
     };

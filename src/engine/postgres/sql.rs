@@ -47,7 +47,8 @@ pub(super) const VIEWS: &str = "
     ORDER BY c.relname";
 
 /// `$1` schema, `$2` table or view, or `NULL` for all. An enum is also found as the element of an
-/// array and as the base of a domain.
+/// array and as the base of a domain. A domain is `NOT NULL` when any domain below it is, but a
+/// view can give `NULL` all the same.
 pub(super) const COLUMNS: &str = "
     WITH RECURSIVE enum_types (type, enum) AS (
         SELECT oid, oid FROM pg_catalog.pg_type WHERE typtype = 'e'
@@ -56,25 +57,29 @@ pub(super) const COLUMNS: &str = "
         FROM enum_types e
         JOIN pg_catalog.pg_type t
           ON e.type = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.typelem END
+    ), not_null_domains (type) AS (
+        SELECT oid FROM pg_catalog.pg_type WHERE typtype = 'd' AND typnotnull
+        UNION
+        SELECT t.oid
+        FROM not_null_domains base
+        JOIN pg_catalog.pg_type t ON t.typtype = 'd' AND t.typbasetype = base.type
     )
     SELECT c.relname, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
            (SELECT array_agg(v.enumlabel::text ORDER BY v.enumsortorder)
             FROM pg_catalog.pg_enum v WHERE v.enumtypid = e.enum),
-           NOT (a.attnotnull OR t.typtype = 'd' AND t.typnotnull),
+           NOT (a.attnotnull OR c.relkind NOT IN ('v', 'm')
+                AND a.atttypid IN (SELECT type FROM not_null_domains)),
            CASE WHEN a.attgenerated = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END,
            CASE WHEN a.attgenerated <> '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END,
            pg_catalog.col_description(c.oid, a.attnum)
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-    JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
     LEFT JOIN enum_types e ON e.type = a.atttypid
     WHERE n.nspname = $1 AND ($2::text IS NULL OR c.relname = $2::text)
       AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
       AND a.attnum > 0 AND NOT a.attisdropped
-      AND (pg_catalog.pg_has_role(c.relowner, 'USAGE')
-           OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
     ORDER BY c.relname, a.attnum";
 
 /// `$1` schema, `$2` table or `NULL` for every table.
@@ -113,6 +118,7 @@ pub(super) const FOREIGN_KEYS: &str = "
     ORDER BY c.relname, k.conname";
 
 /// `$1` schema, `$2` table or `NULL` for every table. Primary keys are reported on their own.
+/// A failed `CREATE UNIQUE INDEX CONCURRENTLY` leaves an invalid index, which guarantees nothing.
 pub(super) const INDEXES: &str = "
     SELECT c.relname, i.relname,
            ARRAY(SELECT COALESCE(a.attname::text, pg_catalog.pg_get_indexdef(x.indexrelid, part, false))
@@ -120,7 +126,7 @@ pub(super) const INDEXES: &str = "
                  LEFT JOIN pg_catalog.pg_attribute a
                    ON a.attrelid = c.oid AND a.attnum = x.indkey[part - 1]
                  ORDER BY part),
-           x.indisunique, x.indpred IS NOT NULL
+           x.indisunique AND x.indisvalid, x.indpred IS NOT NULL, NOT x.indisvalid
     FROM pg_catalog.pg_index x
     JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
     JOIN pg_catalog.pg_class c ON c.oid = x.indrelid

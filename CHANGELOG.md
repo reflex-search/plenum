@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP protocol 2026-07-28 with `server/discover`, version negotiation for older clients, and tool annotations
 - `introspect --describe-schema` returns every table and view of a schema in one call
 - `introspect` reports `enum_values`, `generated` expressions, `check_constraints`, `materialized` views, `partial` indexes, and `referenced_schema` when a foreign key leaves the schema. `--diff-against` compares them
+- `incomplete` marks a table, view or diff entry when the user's rights hide columns, and `invalid` marks a PostgreSQL index that failed to build
 - PostgreSQL: materialized views and foreign tables are listed and described
 - `connect --test` and the MCP `connect` tool report `write_access`: whether the database user, or this process for SQLite and DuckDB files, could write outside Plenum, and through which rights
 
@@ -34,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Number parameters keep every digit, and one too large for the database is refused
 - MCP startup errors are JSON on stderr
 - A MySQL prefix index lists `code(10)` instead of `code`
+- PostgreSQL lists every column of a visible table, also those the role may not read
 
 ### Fixed
 
@@ -43,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: numbers in `json` and `jsonb` values were rounded to a float
 - PostgreSQL: a read-only role saw no primary keys, foreign keys or view definitions
 - PostgreSQL: foreign keys were mixed up when two tables share a constraint name, and expression, `INCLUDE` and partial indexes listed wrong columns
+- PostgreSQL: an index that failed to build was reported as unique, and `nullable` ignored `NOT NULL` in nested domains
+- MySQL: a user with rights to single columns saw partial primary and foreign keys
 - MySQL: a result without rows lists its columns
 - MySQL: describing a missing table or view is `INVALID_INPUT`, and default expressions are no longer escaped twice
 - MySQL and SQLite left expressions out of an index, so a unique index on `(a, lower(b))` looked unique on `a`

@@ -44,6 +44,11 @@ pub struct TableInfo {
 
     /// Estimated row count from engine statistics; null when not available
     pub row_estimate: Option<i64>,
+
+    /// Present and true when the user may not see every column. Any other part can then be
+    /// missing too, but a listed key, index or check is always whole
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// Column information
@@ -113,12 +118,16 @@ pub struct IndexInfo {
     /// Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`
     pub columns: Vec<String>,
 
-    /// Whether this is a unique index
+    /// Whether the index guarantees unique values
     pub unique: bool,
 
     /// Present and true when a condition limits the index, so `unique` holds only for some rows
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+
+    /// Present and true when building the index failed or is not finished; `unique` is then false
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
 }
 
 /// What to introspect; each operation has a matching [`IntrospectResult`] variant.
@@ -263,12 +272,16 @@ pub struct IndexSummary {
     /// Table the index belongs to
     pub table: String,
 
-    /// Whether this is a unique index
+    /// Whether the index guarantees unique values
     pub unique: bool,
 
     /// Present and true when a condition limits the index, so `unique` holds only for some rows
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+
+    /// Present and true when building the index failed or is not finished; `unique` is then false
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
 
     /// Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`
     pub columns: Vec<String>,
@@ -294,6 +307,10 @@ pub struct ViewInfo {
 
     /// View columns
     pub columns: Vec<ColumnInfo>,
+
+    /// Present and true when the user may not see every column
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// Change to a column's properties between two schemas
@@ -360,6 +377,9 @@ pub struct TableDiff {
     /// Check constraints present in the base connection but not in the diff-against
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub check_constraints_removed: Vec<CheckConstraintInfo>,
+    /// Present and true when a side is incomplete, so a difference may only be a missing right
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// Structural diff of a single view between two schemas
@@ -382,6 +402,9 @@ pub struct ViewDiff {
     /// Columns present in both connections whose definition changed
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns_changed: Vec<ColumnChange>,
+    /// Present and true when a side is incomplete, so a difference may only be a missing right
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// Full structural schema diff between two connections

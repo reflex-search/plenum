@@ -640,6 +640,61 @@ mysql_matrix!(
     describe_schema_equals_one_call_per_table
 );
 
+/// The server hides columns from a user who may read only some, and their part of a key. A key is
+/// then whole or absent, and the table says that parts are missing.
+fn introspect_with_rights_to_single_columns(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home(tag);
+    let reader = format!(
+        "mysql://plenum_column_reader:plenum_pw@{}:{}/{}",
+        parts.host, parts.port, parts.database
+    );
+    let with_null_estimate = |mut table: Value| {
+        table["row_estimate"] = Value::Null;
+        table
+    };
+    let table = |dsn: &str, name: &str| {
+        with_null_estimate(introspect_data(&home, dsn, &["--table", name])["table"].clone())
+    };
+
+    let whole = table(&dsn, "bookings");
+    assert_eq!(whole.get("incomplete"), None, "{whole}");
+    assert_eq!(whole["primary_key"], serde_json::json!(["place", "room"]));
+    assert_eq!(whole["foreign_keys"][0]["columns"], serde_json::json!(["place", "room"]));
+
+    let mut expected = whole;
+    let room = expected["columns"][0].clone();
+    assert_eq!(room["name"], serde_json::json!("room"));
+    expected["columns"] = serde_json::json!([room]);
+    expected["incomplete"] = serde_json::json!(true);
+    expected.as_object_mut().expect("object").remove("foreign_keys");
+    let bookings = table(&reader, "bookings");
+    assert_eq!(bookings, expected);
+
+    let refunds = table(&reader, "refunds");
+    assert_eq!(refunds, table(&dsn, "refunds"), "a right to every column hides nothing");
+    let keys = &refunds["foreign_keys"];
+    assert_eq!(keys[0]["referenced_columns"], serde_json::json!(["place", "room"]), "{keys}");
+
+    let view = introspect_data(&home, &reader, &["--view", "v_bookings"])["view"].clone();
+    assert_eq!(view["incomplete"], serde_json::json!(true), "{view}");
+    assert_eq!(view["columns"].as_array().map(Vec::len), Some(1), "{view}");
+
+    let described = introspect_data(&home, &reader, &["--describe-schema"]);
+    let tables: Vec<Value> = described["tables"].as_array().expect("array").clone();
+    let tables: Vec<Value> = tables.into_iter().map(with_null_estimate).collect();
+    assert_eq!(tables, [bookings, refunds]);
+    assert_eq!(described["views"], serde_json::json!([view]));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_with_rights_to_single_columns,
+    mysql84_introspect_with_rights_to_single_columns,
+    introspect_with_rights_to_single_columns
+);
+
 /// A foreign key into another database says which; one in the same database does not.
 fn introspect_foreign_key_names_another_database(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
