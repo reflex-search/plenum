@@ -621,8 +621,6 @@ fn text_that_is_no_array_literal_is_not_read_as_one() {
 fn text_the_conversion_cannot_read_is_kept() {
     for (kind, text) in [
         (Type::DATE, "infinity"),
-        (Type::DATE, "5874897-12-31"),
-        (Type::TIMESTAMP, "294276-12-31 23:59:59.999999"),
         (Type::TIMESTAMPTZ, "-infinity"),
         (Type::TIME, "24:00:00"),
         (Type::BYTEA, "\\x0"),

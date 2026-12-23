@@ -102,11 +102,3 @@ fn asking_for_more_than_a_ceiling_fails_and_names_it() {
         assert!(error.message().contains(name) && error.message().contains(ceiling), "{error}");
     }
 }
-
-/// `PostgreSQL` reads a `statement_timeout` of 0 as none at all.
-#[test]
-fn a_zero_timeout_does_not_escape_the_ceiling() {
-    let zero = || QueryInput { timeout_ms: Some(0), ..QueryInput::default() };
-    assert_eq!(ceilings().apply(&mut zero()).unwrap_err().error_code(), "INVALID_INPUT");
-    assert!(Ceilings::default().apply(&mut zero()).is_ok());
-}

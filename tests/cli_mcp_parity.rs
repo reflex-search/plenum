@@ -401,6 +401,7 @@ fn failures_carry_the_same_code() {
         ("query", json!({ "sql": "SELECT nope FROM users" }), "QUERY_FAILED"),
         ("query", json!({}), "INVALID_INPUT"),
         ("query", json!({ "sql": "SELECT 1", "engine": "sqlite" }), "INVALID_INPUT"),
+        ("query", json!({ "sql": "SELECT 1", "timeout_ms": 0 }), "INVALID_INPUT"),
         (
             "query",
             json!({ "sql": "SELECT 1", "engine": "sqlite", "file": missing }),
@@ -424,6 +425,16 @@ fn failures_carry_the_same_code() {
     ] {
         project.both_fail(command, &arguments, code);
     }
+}
+
+/// The number is too large for the database, and the error does not repeat it.
+#[test]
+fn a_number_the_database_cannot_hold_is_refused() {
+    let project = Project::new();
+    let request = serde_json::from_str(r#"{ "sql": "SELECT ?1", "params": [1e400] }"#).unwrap();
+    project.both_fail("query", &request, "INVALID_INPUT");
+    let response = project.mcp_call("query", &request).to_string();
+    assert!(!response.contains("400"), "{response}");
 }
 
 #[test]

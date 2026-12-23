@@ -61,7 +61,7 @@ pub struct QueryInput {
     #[arg(long)]
     pub offset: Option<usize>,
 
-    /// Query timeout in milliseconds (default: none).
+    /// Query timeout in milliseconds, at least 1 (default: none).
     #[arg(long)]
     pub timeout_ms: Option<u64>,
 
@@ -123,6 +123,9 @@ pub async fn run(
 ) -> std::result::Result<Reply<QueryData>, Failure> {
     let start = Instant::now();
     let sql = sql_text(input.sql, input.sql_file)?;
+    if input.timeout_ms == Some(0) {
+        return Err(PlenumError::invalid_input("'timeout_ms' must be at least 1").into());
+    }
     let binding = binding.in_project(input.selection.project_path.take());
     let mut config = input.selection.resolve(&binding)?;
     if input.target_database.is_some() {

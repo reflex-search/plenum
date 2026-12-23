@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP: a request needs `initialize` first, or its protocol version in `_meta`. `ping` needs neither
 - `introspect` reports the engine's full column type: `character varying(255)` instead of `character varying`, `mood` instead of `USER-DEFINED`, `text[]` instead of `ARRAY`, `int unsigned` instead of `int`
 - PostgreSQL introspection needs version 12 or later
+- `query` refuses `timeout_ms` 0 on every engine
 
 ### Added
 
@@ -30,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `max_rows` and `max_bytes` stop the work instead of trimming a complete result. With `--max-rows 1`, a query over 1.5 million rows took about 17 MB of memory instead of more than 500 MB on PostgreSQL and MySQL
 - PostgreSQL uses no parallel workers for a query with `max_rows` or `max_bytes`, or whose result has a type without a JSON form of its own
 - PostgreSQL's client-side timeout returns `QUERY_TIMEOUT` instead of `QUERY_FAILED`
+- Number parameters keep every digit, and one too large for the database is refused
 - MCP startup errors are JSON on stderr
 - A MySQL prefix index lists `code(10)` instead of `code`
 
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PostgreSQL: a query failed when any column was `numeric`, an enum, an array, `interval`, `inet` or another type without a conversion. Every type is returned now, `numeric` as an exact string
 - PostgreSQL: timestamps and times lost their fractions of a second, and infinite dates failed the query
+- PostgreSQL: dates and timestamps in far years failed the query. Years past 9999 are written with a sign, such as `+12000-01-01`
+- PostgreSQL: numbers in `json` and `jsonb` values were rounded to a float
 - PostgreSQL: a read-only role saw no primary keys, foreign keys or view definitions
 - PostgreSQL: foreign keys were mixed up when two tables share a constraint name, and expression, `INCLUDE` and partial indexes listed wrong columns
 - MySQL: a result without rows lists its columns

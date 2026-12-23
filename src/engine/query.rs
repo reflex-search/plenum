@@ -121,7 +121,7 @@ pub struct Page {
 ))]
 impl Page {
     pub const fn new(caps: &Capabilities) -> Self {
-        let budget = ByteBudget(caps.max_bytes);
+        let budget = ByteBudget::new(caps.max_bytes);
         Self { rows: Vec::new(), max_rows: caps.max_rows, budget, truncated: false }
     }
 
@@ -137,28 +137,45 @@ impl Page {
         !self.truncated
     }
 
+    /// How many rows to read next when a byte budget decides where to stop: as many as still fit
+    /// if they are the size of the rows so far, and at most four times as many as those. The
+    /// first row is read alone, because nothing is known about its size.
+    pub fn next_batch(&self) -> Option<usize> {
+        let left = self.budget.max?.saturating_sub(self.budget.spent);
+        let rows = self.rows.len();
+        let fitting = left.saturating_mul(rows).checked_div(self.budget.spent).unwrap_or(0);
+        Some(fitting.min(rows.saturating_mul(4)).max(1))
+    }
+
     pub fn into_result(self, columns: Vec<String>) -> QueryResult {
         let Self { rows, truncated: rows_truncated, .. } = self;
         QueryResult { columns, rows, rows_truncated, ..QueryResult::default() }
     }
 }
 
-/// The serialized bytes that rows may still take, or no limit.
-struct ByteBudget(Option<usize>);
+/// The serialized bytes that rows take, and how many they may take.
+struct ByteBudget {
+    max: Option<usize>,
+    spent: usize,
+}
 
 impl ByteBudget {
+    const fn new(max: Option<usize>) -> Self {
+        Self { max, spent: 0 }
+    }
+
     /// `false` when `row` no longer fits.
     fn spend(&mut self, row: &[serde_json::Value]) -> bool {
-        let Some(left) = self.0 else { return true };
+        let Some(max) = self.max else { return true };
         let size = serde_json::to_string(row).map_or(usize::MAX, |json| json.len());
-        self.0 = Some(left.saturating_sub(size));
-        size <= left
+        self.spent = self.spent.saturating_add(size);
+        self.spent <= max
     }
 }
 
 /// Drop trailing rows so the serialized rows fit in `max_bytes`, and mark the result truncated.
 pub fn apply_byte_budget(result: &mut QueryResult, max_bytes: usize) {
-    let mut budget = ByteBudget(Some(max_bytes));
+    let mut budget = ByteBudget::new(Some(max_bytes));
     let fitting = result.rows.iter().take_while(|row| budget.spend(row)).count();
     if fitting < result.rows.len() {
         result.rows.truncate(fitting);
@@ -206,6 +223,24 @@ mod tests {
             }
         }
         (page, read)
+    }
+
+    /// Each row takes 3 bytes.
+    #[test]
+    fn a_batch_follows_the_size_of_the_rows_and_the_budget_left() {
+        for (max_bytes, rows_read, batch) in [
+            (None, 9, None),
+            (Some(0), 0, Some(1)),
+            (Some(3000), 0, Some(1)),
+            (Some(3000), 1, Some(4)),
+            (Some(3000), 5, Some(20)),
+            (Some(36), 5, Some(7)),
+            (Some(17), 5, Some(1)),
+            (Some(usize::MAX), 5, Some(20)),
+        ] {
+            let (page, _) = read(None, max_bytes, rows_read);
+            assert_eq!(page.next_batch(), batch, "{max_bytes:?} after {rows_read} rows");
+        }
     }
 
     #[test]

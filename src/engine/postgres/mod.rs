@@ -1,6 +1,7 @@
 //! `PostgreSQL` engine.
 
 mod access;
+mod calendar;
 mod connect;
 mod cursor;
 mod error;

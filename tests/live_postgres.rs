@@ -1440,7 +1440,8 @@ fn postgres16_query_params_bind_as_the_expected_type() {
         ("SELECT $1::int4", "-41", serde_json::json!(-41)),
         ("SELECT $1::int8", "9223372036854775807", serde_json::json!(i64::MAX)),
         ("SELECT $1::numeric::text", "41", serde_json::json!("41")),
-        ("SELECT $1::numeric::text", "1.10", serde_json::json!("1.1")),
+        ("SELECT $1::numeric::text", "1.10", serde_json::json!("1.10")),
+        ("SELECT ($1::numeric = 10::numeric ^ 400)::text", "1e400", serde_json::json!("true")),
         (
             "SELECT $1::numeric::text",
             "18446744073709551615",
@@ -1981,7 +1982,10 @@ fn postgres16_query_returns_values_faithfully() {
              WHERE table_name = 'orders' AND column_name = 'status'",
             json!([3, [3]]),
         ),
-        ("SELECT '1e400'::jsonb, 'null'::jsonb", json!([format!("1{}", "0".repeat(400)), null])),
+        (
+            "SELECT '1e400'::jsonb::text = '1' || repeat('0', 400), 'null'::jsonb",
+            json!([true, null]),
+        ),
     ] {
         let got = match first_row(&home, &dsn, sql) {
             Value::String(envelope) if envelope.contains(r#""rows":[]"#) => Value::Null,
@@ -1992,6 +1996,46 @@ fn postgres16_query_returns_values_faithfully() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Numbers inside JSON keep every digit, whatever reads them and wherever they are.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_keeps_json_numbers_exact() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("json_numbers");
+
+    let document = concat!(
+        r#"{"decimal": 0.1000000000000000055511151231257827, "integer": 12345678901234567890123, "#,
+        r#""list": [1.10, -0.5, 18446744073709551616], "small": 7}"#
+    );
+    let row = format!("[{document}]").replace(": ", ":").replace(", ", ",");
+    for ty in ["json", "jsonb"] {
+        for sql in [
+            format!("SELECT '{document}'::{ty}"),
+            format!("SELECT $1::{ty}"),
+            format!("SELECT '{document}'::{ty}, ARRAY['{document}'::{ty}], 1.0"),
+        ] {
+            let param = format!("--param={document}");
+            let params: &[&str] = if sql.contains("$1") { &[&param] } else { &[] };
+            let mut args = vec!["query", "--dsn", &dsn, "--sql", &sql];
+            args.extend_from_slice(params);
+            let (_, stdout) = run_plenum(&home, &args);
+            let compact: String = stdout.split_whitespace().collect();
+            assert!(
+                compact.contains(row.trim_start_matches('[').trim_end_matches(']')),
+                "{stdout}"
+            );
+            if sql.contains("ARRAY") {
+                assert!(compact.contains(&row), "{stdout}");
+            }
+        }
+    }
+    let (_, stdout) =
+        query_with_param(&home, &dsn, "SELECT $1::numeric", "12345678901234567890123.4567");
+    assert!(stdout.contains(r#"["12345678901234567890123.4567"]"#), "{stdout}");
 
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2021,6 +2065,12 @@ fn postgres16_query_returns_dates_and_times_exactly() {
         ("'infinity'::date", "infinity"),
         ("'-infinity'::date", "-infinity"),
         ("'0044-03-15 BC'::date", "-0043-03-15"),
+        ("'4714-11-24 BC'::date", "-4713-11-24"),
+        ("'5874897-12-31'::date", "+5874897-12-31"),
+        ("'4714-11-24 00:00:00 BC'::timestamp", "-4713-11-24T00:00:00"),
+        ("'294276-12-31 23:59:59.999999'::timestamp", "+294276-12-31T23:59:59.999999"),
+        ("'4714-11-24 00:00:00+00 BC'::timestamptz", "-4713-11-24T00:00:00+00:00"),
+        ("'294276-12-31 23:59:59.999999+00'::timestamptz", "+294276-12-31T23:59:59.999999+00:00"),
         ("'12024-01-15'::date", "+12024-01-15"),
         ("'13:45:30'::time", "13:45:30"),
         ("'13:45:30.000001'::time", "13:45:30.000001"),
@@ -2160,8 +2210,8 @@ fn limited(home: &Path, dsn: &str, sql: &str, limits: &[&str]) -> Value {
     serde_json::from_str(stdout.trim()).expect("stdout is JSON")
 }
 
-/// Nothing past the limits is computed: row 5000 divides by zero, and the endless series would
-/// run into the timeout.
+/// Nothing past the limits is computed: a later row divides by zero, and the endless series would
+/// run into the timeout. A byte budget reads one row before it asks for more.
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn postgres16_query_stops_at_the_limits() {
@@ -2172,6 +2222,9 @@ fn postgres16_query_stops_at_the_limits() {
     let fails_later_as_text = "SELECT g, 1.0 / (5000 - g) FROM generate_series(1, 10000) g";
     let endless = "SELECT generate_series(1::int8, 1000000000000000)";
     let endless_as_text = "SELECT generate_series(1::numeric, 1000000000000000)";
+    let wide = "SELECT g, repeat('x', 1000), 1 / (g - 2) FROM generate_series(1, 100) g";
+    let wide_as_text = "SELECT g, repeat('x', 1000), 1.0 / (g - 2) FROM generate_series(1, 100) g";
+    let widening = "SELECT g, repeat('x', 1000), 1 / (g - 5) FROM generate_series(1, 100) g";
     let timeout = ["--timeout-ms", "20000"];
     for (sql, limits, first, count) in [
         (fails_later, &["--max-rows", "10"][..], "1", 10),
@@ -2184,6 +2237,9 @@ fn postgres16_query_stops_at_the_limits() {
         (endless, &["--max-bytes", "2000", "--max-rows", "1000000000"], "1", 421),
         (endless_as_text, &["--max-rows", "3", "--offset", "1000"], "1001", 3),
         (endless_as_text, &["--max-bytes", "20"], "1", 4),
+        (wide, &["--max-bytes", "10"], "", 0),
+        (wide_as_text, &["--max-bytes", "10"], "", 0),
+        (widening, &["--max-bytes", "2500"], "1", 2),
     ] {
         let envelope = limited(&home, &dsn, sql, &[limits, &timeout].concat());
         let rows = envelope["data"]["rows"].as_array().unwrap_or_else(|| panic!("{envelope}"));
@@ -2230,7 +2286,8 @@ fn postgres16_query_pages_end_with_the_rows() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// 300 rows take 1.2 seconds in batches of 100 and 200, so no single batch reaches the timeout.
+/// Batches grow from one row to 100, and the last one has 175. All rows take longer than the
+/// timeout, and no single batch does.
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn postgres16_query_timeout_covers_every_batch() {
@@ -2238,8 +2295,8 @@ fn postgres16_query_timeout_covers_every_batch() {
     let home = scratch_home("batches");
 
     for sql in [
-        "SELECT 1 FROM generate_series(1, 300) WHERE pg_sleep(0.004) IS NOT NULL",
-        "SELECT 1.0 FROM generate_series(1, 300) WHERE pg_sleep(0.004) IS NOT NULL",
+        "SELECT 1 FROM generate_series(1, 300) WHERE pg_sleep(0.0045) IS NOT NULL",
+        "SELECT 1.0 FROM generate_series(1, 300) WHERE pg_sleep(0.0045) IS NOT NULL",
     ] {
         let limits = ["--max-bytes", "1000000", "--timeout-ms", "1000"];
         let envelope = limited(&home, &dsn, sql, &limits);

@@ -14,9 +14,6 @@ use super::values::{column, is_native, row_to_json};
 use crate::engine::{Capabilities, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
-/// Rows to ask for first when a byte budget decides where to stop. Each batch doubles.
-const FIRST_BATCH: usize = 100;
-
 /// The protocol counts rows in an `i32`.
 const LARGEST_BATCH: usize = 0x7fff_ffff;
 
@@ -60,17 +57,15 @@ pub(super) async fn read(
     }
 
     let mut page = Page::new(caps);
-    let mut batch = FIRST_BATCH;
     loop {
         let one_past_limit = caps.max_rows.map(|max| (max - page.rows.len()).saturating_add(1));
-        let by_bytes = caps.max_bytes.map(|_| batch);
-        let count = one_past_limit.into_iter().chain(by_bytes).min().map(|n| n.min(LARGEST_BATCH));
+        let count = one_past_limit.into_iter().chain(page.next_batch()).min();
+        let count = count.map(|count| count.min(LARGEST_BATCH));
         let received = cursor.fetch(count, time_left).await?;
         let ended = count.is_none_or(|count| received.len() < count);
         if !received.into_iter().all(|row| page.push(row)) || ended {
             break;
         }
-        batch = batch.saturating_mul(2);
         time_left = deadline;
     }
     let columns = statement.columns().iter().map(|c| c.name().to_string()).collect();
