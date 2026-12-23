@@ -7,8 +7,8 @@
 //! `plenum mcp` binary over stdio.
 //!
 //! Contract notes exercised here:
-//! - Errors from a tool call surface as JSON-RPC error responses (the server's
-//!   existing error surface); the `error.message` is what callers read.
+//! - Errors from a tool call surface as tool results with `isError`, whose text is
+//!   JSON with a `code` and a `message`.
 //! - `--dsn-env` reads the DSN at connection time and consults ONLY the named
 //!   variable — never an ambient source such as `DATABASE_URL`.
 //! - `--project-path` re-keys config resolution; global config is keyed by
@@ -154,7 +154,7 @@ fn handshake_then_call(child: &mut Child, tool: &str, arguments: &Value) -> Valu
     response.expect("no response for tool call")
 }
 
-/// Extract the JSON-decoded text payload from a successful tool result.
+/// Extract the JSON-decoded text payload from a tool result.
 fn tool_result_json(resp: &Value) -> Value {
     let text = resp["result"]["content"][0]["text"]
         .as_str()
@@ -179,18 +179,12 @@ fn write_global_config(xdg: &Path, registry: &Value) {
 }
 
 fn error_message(resp: &Value) -> String {
-    resp["error"]["message"]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected a JSON-RPC error response, got: {resp}"))
-        .to_string()
+    assert_eq!(resp["result"]["isError"], json!(true), "expected a failed call, got: {resp}");
+    tool_result_json(resp)["message"].as_str().expect("message").to_string()
 }
 
 fn assert_no_error(resp: &Value) {
-    assert!(
-        resp.get("error").is_none(),
-        "expected a successful tool result, got JSON-RPC error: {:?}",
-        resp.get("error")
-    );
+    assert_eq!(resp["result"]["isError"], json!(false), "expected a successful call, got: {resp}");
 }
 
 #[test]

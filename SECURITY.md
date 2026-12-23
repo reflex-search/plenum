@@ -7,7 +7,8 @@ Plenum runs SQL written by an AI agent and refuses anything that could change da
 It enforces:
 
 - **Read-only access.** Every statement passes a check before any connection opens, and every session or database file is opened read-only.
-- **Limits.** `max_rows`, `max_bytes` and `timeout_ms`, when given.
+- **Limits.** `max_rows`, `max_bytes` and `timeout_ms`, when given. `plenum mcp --max-rows`, `--max-bytes` and `--timeout-ms` set ceilings that a call cannot exceed.
+- **One connection**, when the MCP server runs with `--locked`.
 - **Credential references.** The MCP `connect` tool refuses plaintext passwords. Passwords never appear in output or errors.
 
 It does not prevent SQL injection, restrict which data can be read, limit request rates or keep an audit log. Bind user-supplied values with `params` instead of putting them in the SQL text.
@@ -21,6 +22,17 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 - **SQLite and DuckDB:** file permissions that deny writing.
 
 Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can.
+
+## What `--locked` does not stop
+
+`plenum mcp --locked` refuses every tool argument that would choose, describe or save another connection. Two ways past it remain:
+
+- **The config file is read on every call.** An agent that can edit files, with its own tools, can point the bound name at another server, or give it a `password_command`, which runs a shell command. The project's `.plenum/config.json` wins over the global config, so saving the connection globally does not help. If the agent can write to the project, start the server with `--dsn-env`, which reads no config file.
+- **SQL reaches whatever the database user can.**
+  - **PostgreSQL:** the other schemas of the database, foreign tables, and server files if the user has that right.
+  - **MySQL:** every database on the server that the user may read, as `other_db.table`, or with `schema` in `introspect`.
+  - **SQLite:** only the bound file. `ATTACH` is refused.
+  - **DuckDB:** any file that the Plenum process can read, such as `SELECT * FROM 'other.csv'`, including other databases and Plenum's own config. DuckDB also downloads extensions by itself, and with them reads URLs. The lock is weak here: restrict the files and the network of the process.
 
 ## How the check works
 
@@ -49,7 +61,7 @@ Config files are plain JSON. Prefer a reference over a stored password:
 - New global config files are readable only by their owner. Local ones follow your umask, because teams commit them.
 - **Review `password_command` in configs you did not write.** A saved connection runs its command whenever it is used, including through the MCP server, and `.plenum/config.json` can arrive with a repository.
 - **A saved password goes only to the server it was saved for.** A call that overrides the host or port must bring its own password source.
-- **A call may name any environment variable as its password, and any host to send it to.** Start the MCP server with only the variables it needs.
+- **A call may name any environment variable as its password, and any host to send it to.** Start the MCP server with `--locked`, which refuses both, or with only the variables it needs.
 
 `plenum mcp --dsn-env NAME` reads only the variable `NAME`. Plenum never looks for credentials by itself.
 

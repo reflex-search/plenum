@@ -44,20 +44,7 @@ enum Command {
 
     /// Start MCP server (hidden from help, for AI agent integration)
     #[command(hide = true)]
-    Mcp {
-        /// Pin config resolution to this project path (overrides the launcher's cwd)
-        #[arg(long)]
-        project_path: Option<String>,
-
-        /// Pin to a named connection within the resolved project
-        #[arg(long)]
-        name: Option<String>,
-
-        /// Read the DSN from this named environment variable at connection time.
-        /// Only the named variable is read, never an ambient fallback.
-        #[arg(long)]
-        dsn_env: Option<String>,
-    },
+    Mcp(mcp::ServerFlags),
 }
 
 #[tokio::main]
@@ -67,7 +54,7 @@ async fn main() -> ExitCode {
         Err(error) if error.use_stderr() => return usage_error(&error),
         Err(help_or_version) => help_or_version.exit(),
     };
-    if !matches!(command, Some(Command::Mcp { .. })) {
+    if !matches!(command, Some(Command::Mcp(_))) {
         std::panic::set_hook(Box::new(|panic| {
             let _ = fail(
                 "",
@@ -83,9 +70,7 @@ async fn main() -> ExitCode {
             report("introspect", introspect::run(*input, &binding).await)
         }
         Some(Command::Query(input)) => report("query", query::run(*input, &binding).await),
-        Some(Command::Mcp { project_path, name, dsn_env }) => {
-            serve_mcp(Binding::new(project_path, name, dsn_env)).await
-        }
+        Some(Command::Mcp(flags)) => serve_mcp(flags).await,
         None => fail(
             "",
             "unknown",
@@ -97,23 +82,23 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn serve_mcp(binding: plenum::Result<Binding>) -> ExitCode {
-    let served = match binding {
-        Ok(binding) => mcp::serve(&binding).await.map_err(|e| e.to_string()),
-        Err(error) => Err(error.message()),
+async fn serve_mcp(flags: mcp::ServerFlags) -> ExitCode {
+    let failure = match mcp::Server::new(flags) {
+        Ok(server) => match mcp::serve(&server).await {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(error) => ErrorInfo::new("INTERNAL_ERROR", error.to_string()),
+        },
+        Err(error) => ErrorInfo::new(error.error_code(), error.message()),
     };
-    match served {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            report_mcp_failure(&message);
-            ExitCode::FAILURE
-        }
-    }
+    report_mcp_failure(failure);
+    ExitCode::FAILURE
 }
 
-#[expect(clippy::print_stderr, reason = "stdout belongs to JSON-RPC here")]
-fn report_mcp_failure(message: &str) {
-    eprintln!("MCP server error: {message}");
+/// Print the envelope to stderr, because stdout belongs to JSON-RPC here.
+#[expect(clippy::print_stderr, reason = "the only channel the MCP server has left")]
+fn report_mcp_failure(error: ErrorInfo) {
+    let envelope = ErrorEnvelope::new("", "mcp", error);
+    eprintln!("{}", serde_json::json!(envelope));
 }
 
 fn report<T: Serialize>(command: &str, result: Result<Reply<T>, Failure>) -> ExitCode {
@@ -149,7 +134,7 @@ fn usage_error(error: &clap::Error) -> ExitCode {
     let command = cli.find_subcommand(&given).map_or("unknown", clap::Command::get_name);
     let message = usage_message(error);
     if command == "mcp" {
-        report_mcp_failure(&message);
+        report_mcp_failure(ErrorInfo::new("INVALID_INPUT", message));
         return code;
     }
     print(&ErrorEnvelope::new("", command, ErrorInfo::new("INVALID_INPUT", message)), code)

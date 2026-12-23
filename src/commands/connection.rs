@@ -187,6 +187,22 @@ impl Binding {
         }
     }
 
+    /// Whether the bound connection is to database "*", which leaves choosing one to each call.
+    ///
+    /// # Errors
+    /// The structured error of a connection that cannot be found. No password is resolved.
+    pub fn leaves_database_open(&self) -> Result<bool> {
+        let database = match self {
+            Self::DsnEnv(_) => self.fallback()?.database,
+            Self::Project { name, .. } => {
+                config::find_connection_in_project(&self.project_path()?, name.as_deref())?
+                    .config
+                    .database
+            }
+        };
+        Ok(database.as_deref() == Some("*"))
+    }
+
     /// Resolve the saved connection called `name` in this project.
     ///
     /// # Errors
