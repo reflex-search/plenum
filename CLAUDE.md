@@ -80,4 +80,4 @@ cargo run --bin generate-schemas
 
 CI also runs the Kani proofs and mutation-tests the lines a pull request changes. A surviving mutant means a missing test.
 
-Live tests need the `PLENUM_TEST_MYSQL_DSN`, `PLENUM_TEST_MYSQL84_DSN` and `PLENUM_TEST_POSTGRES_DSN` variables and fail when one is missing. Seed data is in `tests/live/seed/`. Tests must be deterministic and never use cloud services.
+Live tests need the `PLENUM_TEST_MYSQL_DSN`, `PLENUM_TEST_MYSQL84_DSN`, `PLENUM_TEST_POSTGRES_DSN`, `PLENUM_TEST_CLICKHOUSE_DSN` and `PLENUM_TEST_CLICKHOUSE_TLS_DSN` variables and fail when one is missing. Seed data is in `tests/live/seed/`. Tests must be deterministic and never use cloud services.

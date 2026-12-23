@@ -99,7 +99,8 @@ jobs:
     # Separate job so a DB/container failure doesn't block the fast offline
     # signal. Drives scripts/test-live.sh which owns the full lifecycle:
     #   docker compose up --wait (seeded, healthchecked)
-    #   cargo test --test live_mysql --test live_postgres --test live_read_only -- --include-ignored
+    #   cargo test --test live_mysql --test live_postgres --test live_clickhouse --test live_read_only
+    #     -- --include-ignored
     #   docker compose down --volumes  (always, via trap EXIT)
     steps:
       - uses: actions/checkout@v4
@@ -131,6 +132,8 @@ jobs:
           PLENUM_TEST_MYSQL80_PORT: "43306"
           PLENUM_TEST_MYSQL84_PORT: "43307"
           PLENUM_TEST_POSTGRES16_PORT: "45432"
+          PLENUM_TEST_CLICKHOUSE_PORT: "48123"
+          PLENUM_TEST_CLICKHOUSE_TLS_PORT: "48443"
           RUST_BACKTRACE: "1"
 
   kani:
