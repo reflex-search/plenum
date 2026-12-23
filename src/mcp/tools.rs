@@ -99,13 +99,7 @@ impl Ceilings {
     fn apply(&self, input: &mut QueryInput) -> Result<()> {
         cap("max_rows", &mut input.max_rows, self.max_rows.map(NonZeroUsize::get))?;
         cap("max_bytes", &mut input.max_bytes, self.max_bytes.map(NonZeroUsize::get))?;
-        cap("timeout_ms", &mut input.timeout_ms, self.timeout_ms.map(NonZeroU64::get))?;
-        if self.timeout_ms.is_some() && input.timeout_ms == Some(0) {
-            return Err(PlenumError::invalid_input(
-                "'timeout_ms' must be at least 1 on this server: some databases read 0 as no limit",
-            ));
-        }
-        Ok(())
+        cap("timeout_ms", &mut input.timeout_ms, self.timeout_ms.map(NonZeroU64::get))
     }
 
     /// Tell the agent each ceiling where it looks for the argument.

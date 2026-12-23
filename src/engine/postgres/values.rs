@@ -1,11 +1,11 @@
 //! Conversions between `PostgreSQL` and JSON values.
 
 use base64::Engine;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde_json::{Number, Value};
 use tokio_postgres::types::{private, to_sql_checked, Format, FromSql, IsNull, Kind, ToSql, Type};
 use tokio_postgres::Row;
 
+use super::calendar;
 use super::error::{describe, engine_error};
 use crate::error::{PlenumError, Result};
 
@@ -139,9 +139,6 @@ fn value_to_json(row: &Row, idx: usize, ty: &Type) -> Result<Value> {
     let Some(Raw(raw)) = get(row, idx, "column")? else {
         return Ok(Value::Null);
     };
-    if let Some(text) = beyond_calendar(ty, raw) {
-        return Ok(Value::from(text));
-    }
 
     Ok(match *ty {
         Type::BOOL => Value::Bool(get(row, idx, "boolean")?),
@@ -155,10 +152,11 @@ fn value_to_json(row: &Row, idx: usize, ty: &Type) -> Result<Value> {
         }
         Type::JSON | Type::JSONB => json_from_text(json_text(raw)?),
         Type::BYTEA => Value::String(base64::engine::general_purpose::STANDARD.encode(raw)),
-        Type::TIMESTAMP => timestamp_to_json(get(row, idx, "timestamp")?),
-        Type::TIMESTAMPTZ => timestamptz_to_json(get(row, idx, "timestamptz")?),
-        Type::DATE => date_to_json(get(row, idx, "date")?),
-        Type::TIME => time_to_json(get(row, idx, "time")?),
+        Type::TIMESTAMP | Type::TIMESTAMPTZ | Type::DATE | Type::TIME => {
+            calendar::from_binary(ty, raw).map(Value::String).ok_or_else(|| {
+                PlenumError::query_failed(format!("Failed to read a {} value", ty.name()))
+            })?
+        }
         Type::UUID => Value::String(get::<uuid::Uuid>(row, idx, "UUID")?.to_string()),
         _ => {
             return Err(PlenumError::query_failed(format!(
@@ -169,51 +167,15 @@ fn value_to_json(row: &Row, idx: usize, ty: &Type) -> Result<Value> {
     })
 }
 
-/// Values of the date and time types that `chrono` cannot hold, as the server writes them.
-fn beyond_calendar(ty: &Type, raw: &[u8]) -> Option<&'static str> {
-    match (ty, raw) {
-        (&Type::DATE | &Type::TIMESTAMP | &Type::TIMESTAMPTZ, [0x7f, rest @ ..])
-            if rest.iter().all(|byte| *byte == 0xff) =>
-        {
-            Some("infinity")
-        }
-        (&Type::DATE | &Type::TIMESTAMP | &Type::TIMESTAMPTZ, [0x80, rest @ ..])
-            if rest.iter().all(|byte| *byte == 0) =>
-        {
-            Some("-infinity")
-        }
-        (&Type::TIME, raw) if raw == MICROS_PER_DAY.to_be_bytes() => Some("24:00:00"),
-        _ => None,
-    }
-}
-
-const MICROS_PER_DAY: i64 = 86_400_000_000;
-
 /// `jsonb` puts a version number, always 1, before the text.
 fn json_text(raw: &[u8]) -> Result<&str> {
     std::str::from_utf8(raw.strip_prefix(&[1]).unwrap_or(raw))
         .map_err(|e| PlenumError::query_failed(format!("Failed to get JSON value: {e}")))
 }
 
-/// A string with the JSON text when it has a number that no JSON number of ours can hold.
+/// A string with the JSON text when it is nested deeper than the parser goes.
 pub(super) fn json_from_text(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or_else(|_| Value::from(text))
-}
-
-pub(super) fn date_to_json(v: NaiveDate) -> Value {
-    Value::String(v.format("%Y-%m-%d").to_string())
-}
-
-pub(super) fn time_to_json(v: NaiveTime) -> Value {
-    Value::String(v.format("%H:%M:%S%.f").to_string())
-}
-
-pub(super) fn timestamp_to_json(v: NaiveDateTime) -> Value {
-    Value::String(v.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
-}
-
-pub(super) fn timestamptz_to_json(v: DateTime<Utc>) -> Value {
-    Value::String(v.to_rfc3339())
 }
 
 fn get<'a, T: FromSql<'a>>(row: &'a Row, idx: usize, what: &str) -> Result<T> {

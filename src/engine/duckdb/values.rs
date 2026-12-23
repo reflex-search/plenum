@@ -12,7 +12,7 @@ pub(super) fn from_json(value: &Json) -> Result<Value> {
         Json::Bool(b) => Value::Boolean(*b),
         Json::Number(n) => {
             n.as_i64().map(Value::BigInt).or_else(|| n.as_f64().map(Value::Double)).ok_or_else(
-                || PlenumError::invalid_input(format!("Parameter {n} is not a DuckDB number")),
+                || PlenumError::invalid_input("A numeric parameter is not a DuckDB number"),
             )?
         }
         Json::String(s) => Value::Text(s.clone()),

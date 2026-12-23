@@ -5,17 +5,14 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use base64::Engine;
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 use serde_json::Value;
 use tokio_postgres::types::{Kind, Type};
 use tokio_postgres::{SimpleQueryRow, Statement, Transaction};
 
+use super::calendar;
 use super::error::{engine_error, query_error};
 use super::sql;
-use super::values::{
-    base_type, column, date_to_json, float_to_json, json_from_text, time_to_json,
-    timestamp_to_json, timestamptz_to_json,
-};
+use super::values::{base_type, column, float_to_json, json_from_text};
 use crate::error::Result;
 
 pub(super) struct TextColumn {
@@ -82,10 +79,9 @@ pub(super) fn scalar_to_json(kind: &Type, text: &str) -> Value {
         Type::BYTEA => {
             bytes(text).map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes).into())
         }
-        Type::DATE => date(text).map(date_to_json),
-        Type::TIME => time(text).map(time_to_json),
-        Type::TIMESTAMP => timestamp(text).map(timestamp_to_json),
-        Type::TIMESTAMPTZ => timestamptz(text).map(|v| timestamptz_to_json(v.and_utc())),
+        Type::DATE | Type::TIME | Type::TIMESTAMP | Type::TIMESTAMPTZ => {
+            calendar::from_text(base_type(kind), text).map(Value::String)
+        }
         _ => None,
     }
     .unwrap_or_else(|| Value::String(text.to_string()))
@@ -98,40 +94,6 @@ fn bytes(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|at| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok())
         .collect()
-}
-
-/// `0044-03-15 BC` is in the year -43 of the ISO calendar.
-fn date(text: &str) -> Option<NaiveDate> {
-    let (text, before_christ) = text.strip_suffix(" BC").map_or((text, false), |text| (text, true));
-    let mut parts = text.splitn(3, '-');
-    let year: i32 = parts.next()?.parse().ok()?;
-    let year = if before_christ { 1 - year } else { year };
-    NaiveDate::from_ymd_opt(year, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?)
-}
-
-fn time(text: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(text, "%H:%M:%S%.f").ok()
-}
-
-fn timestamp(text: &str) -> Option<NaiveDateTime> {
-    let (day, rest) = text.split_once(' ')?;
-    match rest.strip_suffix(" BC") {
-        Some(rest) => Some(date(&format!("{day} BC"))?.and_time(time(rest)?)),
-        None => Some(date(day)?.and_time(time(rest)?)),
-    }
-}
-
-/// The offset is `+HH`, `+HH:MM` or `+HH:MM:SS`. The result is in UTC.
-fn timestamptz(text: &str) -> Option<NaiveDateTime> {
-    let (moment, era) = text.strip_suffix(" BC").map_or((text, ""), |text| (text, " BC"));
-    let sign = moment.rfind(['+', '-'])?;
-    let (local, offset) = moment.split_at_checked(sign)?;
-    let mut seconds = 0;
-    for (part, unit) in offset.get(1..)?.split(':').zip([3600, 60, 1]) {
-        seconds += part.parse::<i64>().ok()? * unit;
-    }
-    let ahead = TimeDelta::try_seconds(if offset.starts_with('-') { -seconds } else { seconds })?;
-    timestamp(&format!("{local}{era}"))?.checked_sub_signed(ahead)
 }
 
 /// `None` when `text` is not an array literal. JSON has no place for lower bounds such as `[0:2]=`.
