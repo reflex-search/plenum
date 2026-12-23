@@ -36,9 +36,9 @@ pub use query::{
     apply_byte_budget, Capabilities, ExplainFormat, ExplainPlanNode, QueryResult, TimeOnlyResult,
 };
 pub use schema::{
-    ColumnChange, ColumnInfo, DefinitionChange, ForeignKeyInfo, IndexInfo, IndexSummary,
-    IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, SchemaInfo, TableDiff,
-    TableFields, TableInfo, ViewDiff, ViewInfo,
+    CheckConstraintInfo, ColumnChange, ColumnInfo, DefinitionChange, ForeignKeyInfo, IndexInfo,
+    IndexSummary, IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, SchemaInfo,
+    TableDiff, TableFields, TableInfo, ViewDiff, ViewInfo,
 };
 
 /// A database engine. Every call opens its own connection and closes it before returning.

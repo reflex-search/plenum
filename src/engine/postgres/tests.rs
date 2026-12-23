@@ -5,7 +5,7 @@ use tokio_postgres::{Client, Config, NoTls};
 use super::connect::{build_config, tls_connector, Session};
 use super::error::{is_statement_timeout, refused_parameter};
 use super::explain::normalize_plan_node;
-use super::introspect::{index_columns, target_schema};
+use super::introspect::target_schema;
 use super::values::json_to_param;
 use super::PostgresEngine;
 use crate::engine::{
@@ -338,18 +338,6 @@ async fn test_tls_verify_full_connects() {
     });
     let result = PostgresEngine::validate_connection(&config).await;
     assert!(result.is_ok(), "TLS verify-full connection failed: {:?}", result.err());
-}
-
-#[test]
-fn test_index_columns() {
-    let index_def = "CREATE INDEX idx_users_email ON public.users USING btree (email)";
-    let columns = index_columns(index_def);
-    assert_eq!(columns, vec!["email"]);
-
-    let index_def_multi =
-        "CREATE INDEX idx_composite ON public.orders USING btree (user_id, order_date)";
-    let columns_multi = index_columns(index_def_multi);
-    assert_eq!(columns_multi, vec!["user_id", "order_date"]);
 }
 
 /// Every engine operation runs in a session from `Session::open`.

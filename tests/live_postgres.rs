@@ -47,7 +47,7 @@
     reason = "test code"
 )]
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -551,10 +551,7 @@ fn postgres16_connect_password_command_source() {
 /// Column type names on the seeded `type_matrix` table, including the
 /// PostgreSQL-specific families: arrays, JSONB, and enum types.
 ///
-/// The engine reports `information_schema.columns.data_type` verbatim, so
-/// arrays surface as `ARRAY` and enum columns as `USER-DEFINED`. These
-/// assertions pin that observed contract; improving element-type fidelity
-/// is tracked separately.
+/// The engine reports `format_type`, the type as `PostgreSQL` writes it in DDL.
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn postgres16_introspect_type_matrix_columns() {
@@ -574,10 +571,10 @@ fn postgres16_introspect_type_matrix_columns() {
         ("c_smallint", "smallint"),
         ("c_integer", "integer"),
         ("c_bigint", "bigint"),
-        ("c_numeric", "numeric"),
+        ("c_numeric", "numeric(12,4)"),
         ("c_real", "real"),
         ("c_double", "double precision"),
-        ("c_varchar", "character varying"),
+        ("c_varchar", "character varying(120)"),
         ("c_text", "text"),
         ("c_date", "date"),
         ("c_time", "time without time zone"),
@@ -585,9 +582,9 @@ fn postgres16_introspect_type_matrix_columns() {
         ("c_timestamptz", "timestamp with time zone"),
         ("c_bytea", "bytea"),
         ("c_bool", "boolean"),
-        ("c_mood", "USER-DEFINED"),
-        ("c_tags", "ARRAY"),
-        ("c_matrix", "ARRAY"),
+        ("c_mood", "mood"),
+        ("c_tags", "text[]"),
+        ("c_matrix", "integer[]"),
         ("c_jsonb", "jsonb"),
         ("c_json", "json"),
     ];
@@ -765,6 +762,199 @@ fn postgres16_introspect_multiple_schemas() {
     assert_eq!(page_views["schema"].as_str(), Some("analytics"), "table: {page_views}");
     let meta_col = column(&page_views, "meta");
     assert_eq!(meta_col["data_type"].as_str(), Some("jsonb"), "meta column: {meta_col}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Run one introspect operation that must succeed, and return its `data`.
+fn introspect_data(home: &Path, dsn: &str, args: &[&str]) -> Value {
+    let (code, stdout) = run_plenum(home, &[&["introspect", "--dsn", dsn], args].concat());
+    assert_eq!(code, 0, "introspect {args:?} failed, stdout={stdout}");
+    let envelope = assert_envelope(&stdout, true, "introspect");
+    assert_matches_schema(&envelope, "introspect_success.json");
+    envelope["data"].clone()
+}
+
+/// Enum values are found through arrays and domains too, and a generated column has an
+/// expression in place of a default.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_enum_generated_and_default_columns() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("columns");
+    let moods = json!(["sad", "ok", "happy"]);
+    let plain = |name: &str, data_type: &str, nullable: bool| json!({ "name": name, "data_type": data_type, "nullable": nullable, "comment": null });
+    let with = |mut column: Value, key: &str, value: &Value| {
+        column[key] = value.clone();
+        column
+    };
+    let expected = json!([
+        plain("id", "integer", false),
+        plain("tenant", "integer", false),
+        plain("code", "character varying(255)", false),
+        with(
+            with(plain("mood", "mood", false), "enum_values", &moods),
+            "default",
+            &json!("'ok'::mood")
+        ),
+        with(plain("moods", "mood[]", true), "enum_values", &moods),
+        with(plain("felt", "mood_domain", true), "enum_values", &moods),
+        plain("net", "numeric(10,2)", false),
+        with(plain("gross", "numeric(10,2)", true), "generated", &json!("(net * (2)::numeric)")),
+        plain("deleted_at", "timestamp without time zone", true),
+        plain("a, (b)", "integer", true),
+    ]);
+    assert_eq!(introspect_table(&home, &dsn, &[], "products")["columns"], expected);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Index columns come from the catalog: no `DESC`, `INCLUDE` column, predicate or comma in an
+/// expression is taken for a column, and a name never makes a primary key.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_expression_partial_and_covering_indexes() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("shapes");
+    let expected = json!([
+        { "name": "products_active_code", "columns": ["code"], "unique": true, "partial": true },
+        { "name": "products_code_pkey", "columns": ["code"], "unique": false },
+        { "name": "products_covering", "columns": ["tenant", "code"], "unique": true },
+        {
+            "name": "products_expression",
+            "columns": ["lower((code)::text)", "COALESCE(net, (0)::numeric)", "a, (b)"],
+            "unique": false
+        },
+    ]);
+    let table = introspect_table(&home, &dsn, &[], "products");
+    assert_eq!(table["indexes"], expected);
+    assert_eq!(table["primary_key"], json!(["tenant", "id"]));
+
+    let mut listed =
+        introspect_data(&home, &dsn, &["--list-indexes", "products"])["indexes"].clone();
+    for index in listed.as_array_mut().expect("index list") {
+        assert_eq!(index.as_object_mut().expect("index").remove("table"), Some(json!("products")));
+    }
+    assert_eq!(listed, expected);
+    let of_view = introspect_data(&home, &dsn, &["--list-indexes", "mv_product_codes"]);
+    assert_eq!(of_view["indexes"][0]["name"], json!("mv_product_codes_key"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Two tables may each have a constraint of the same name; neither sees the other's.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_constraints_that_share_a_name() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("shared");
+    let table = |name: &str| introspect_table(&home, &dsn, &[], name);
+    let check = |expression: &str| json!([{ "name": "ck_shared", "expression": expression }]);
+
+    assert_eq!(table("products")["check_constraints"], check("(net >= (0)::numeric)"));
+    let reviews = table("reviews");
+    assert_eq!(reviews["check_constraints"], check("((stars >= 1) AND (stars <= 5))"));
+    assert_eq!(
+        reviews["foreign_keys"],
+        json!([{
+            "name": "fk_shared", "columns": ["tenant", "product"],
+            "referenced_table": "products", "referenced_columns": ["tenant", "id"]
+        }])
+    );
+    assert_eq!(
+        table("visits")["foreign_keys"],
+        json!([{
+            "name": "fk_shared", "columns": ["page"], "referenced_schema": "analytics",
+            "referenced_table": "page_views", "referenced_columns": ["id"]
+        }])
+    );
+    assert_eq!(
+        table("reading_notes")["foreign_keys"],
+        json!([{
+            "name": "fk_reading", "columns": ["day"],
+            "referenced_table": "readings", "referenced_columns": ["day"]
+        }]),
+        "a key to a partitioned table is one key"
+    );
+    let without = introspect_table(&home, &dsn, &["--check-constraints", "false"], "products");
+    assert_eq!(without.get("check_constraints"), None, "{without}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A materialized view is a view. Partitioned tables, partitions and foreign tables are tables.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_introspect_every_kind_of_relation() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("kinds");
+
+    let views = string_vec(&introspect_data(&home, &dsn, &["--list-views"])["views"]);
+    let tables = string_vec(&introspect_data(&home, &dsn, &["--list-tables"])["tables"]);
+    for view in ["mv_product_codes", "v_order_totals"] {
+        assert!(views.contains(&view.to_string()), "{view}: {views:?}");
+        assert!(!tables.contains(&view.to_string()), "{view}: {tables:?}");
+    }
+    for table in ["products", "readings", "readings_2024", "remote_prices"] {
+        assert!(tables.contains(&table.to_string()), "{table}: {tables:?}");
+        assert!(!views.contains(&table.to_string()), "{table}: {views:?}");
+    }
+
+    let view = introspect_data(&home, &dsn, &["--view", "mv_product_codes"])["view"].clone();
+    assert_eq!(view["materialized"], json!(true));
+    assert!(view["definition"].as_str().is_some_and(|sql| sql.contains("FROM products")), "{view}");
+    assert_eq!(column(&view, "code")["data_type"], json!("character varying(255)"));
+    assert_eq!(column(&view, "code")["comment"], json!("as printed"));
+    let plain = introspect_data(&home, &dsn, &["--view", "v_order_totals"])["view"].clone();
+    assert_eq!(plain.get("materialized"), None, "{plain}");
+
+    for args in [["--table", "mv_product_codes"], ["--view", "products"], ["--table", "gone"]] {
+        let (_, stdout) = run_plenum(&home, &["introspect", "--dsn", &dsn, args[0], args[1]]);
+        assert_error_code(&assert_envelope(&stdout, false, "introspect"), "INVALID_INPUT");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// `--describe-schema` is `--table` and `--view` for every name in the lists, and a role that can
+/// only read sees all of it.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_describe_schema_equals_one_call_per_table() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home("describe");
+    let described = introspect_data(&home, &dsn, &["--describe-schema"]);
+    assert_eq!(described["type"], json!("schema_details"));
+
+    let names = |part: &str| -> Vec<String> {
+        let items = described[part].as_array().expect("array");
+        items.iter().map(|item| item["name"].as_str().expect("name").to_string()).collect()
+    };
+    let listed = |flag: &str, key: &str| string_vec(&introspect_data(&home, &dsn, &[flag])[key]);
+    assert_eq!(names("tables"), listed("--list-tables", "tables"));
+    assert_eq!(names("views"), listed("--list-views", "views"));
+
+    let reader = format!(
+        "postgres://plenum_reader:plenum_pw@{}:{}/{}",
+        parts.host, parts.port, parts.database
+    );
+    for (part, flag, key) in [("tables", "--table", "table"), ("views", "--view", "view")] {
+        for (name, whole) in names(part).iter().zip(described[part].as_array().expect("array")) {
+            for dsn in [&dsn, &reader] {
+                let mut one = introspect_data(&home, dsn, &[flag, name])[key].clone();
+                let mut whole = whole.clone();
+                for table in [&mut one, &mut whole] {
+                    table["row_estimate"] = Value::Null;
+                }
+                assert_eq!(one, whole, "{name}");
+            }
+        }
+    }
+
+    let analytics = introspect_data(&home, &dsn, &["--describe-schema", "--schema", "analytics"]);
+    assert_eq!(analytics["tables"][0]["name"], json!("page_views"));
+    assert_eq!(analytics["views"], json!([]));
 
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -47,7 +47,13 @@ pub struct IntrospectInput {
     #[arg(long, value_name = "TABLE")]
     pub list_indexes: Option<String>,
 
-    /// Operation: describe this table (columns, primary key, foreign keys, indexes).
+    /// Operation: describe every table and view of the schema in one call: all that `table` and
+    /// `view` return, view definitions included. Large on a big schema: list the names first.
+    #[arg(long)]
+    #[serde(default)]
+    pub describe_schema: bool,
+
+    /// Operation: describe this table (columns, primary key, foreign keys, indexes, checks).
     #[arg(long)]
     pub table: Option<String>,
 
@@ -87,6 +93,10 @@ pub struct IntrospectInput {
     /// With `table`: include indexes (default: true).
     #[arg(long)]
     pub indexes: Option<bool>,
+
+    /// With `table`: include check constraints (default: true).
+    #[arg(long)]
+    pub check_constraints: Option<bool>,
 }
 
 /// What `introspect` returns.
@@ -104,10 +114,17 @@ enum Operation {
 
 impl IntrospectInput {
     fn operation(&self) -> Result<Operation> {
-        let selectors = [self.columns, self.primary_key, self.foreign_keys, self.indexes];
+        let selectors = [
+            self.columns,
+            self.primary_key,
+            self.foreign_keys,
+            self.indexes,
+            self.check_constraints,
+        ];
         if self.table.is_none() && selectors.iter().any(Option::is_some) {
             return Err(PlenumError::invalid_input(
-                "'columns', 'primary_key', 'foreign_keys' and 'indexes' apply only with 'table'",
+                "'columns', 'primary_key', 'foreign_keys', 'indexes' and 'check_constraints' \
+                 apply only with 'table'",
             ));
         }
         if self.diff_against.is_none() && self.diff_against_project_path.is_some() {
@@ -123,6 +140,7 @@ impl IntrospectInput {
             self.list_indexes.clone().map(|table| IntrospectOperation::ListIndexes {
                 table: Some(table).filter(|table| !table.is_empty()),
             }),
+            self.describe_schema.then_some(IntrospectOperation::DescribeSchema),
             self.table.clone().map(|name| IntrospectOperation::TableDetails {
                 name,
                 fields: TableFields {
@@ -130,6 +148,7 @@ impl IntrospectInput {
                     primary_key: self.primary_key.unwrap_or(true),
                     foreign_keys: self.foreign_keys.unwrap_or(true),
                     indexes: self.indexes.unwrap_or(true),
+                    check_constraints: self.check_constraints.unwrap_or(true),
                 },
             }),
             self.view.clone().map(|name| IntrospectOperation::ViewDetails { name }),
@@ -143,7 +162,8 @@ impl IntrospectInput {
             (Some(operation), None) => Ok(operation),
             (None, _) => Err(PlenumError::invalid_input(
                 "No introspect operation specified. Give exactly one of list_databases, \
-                 list_schemas, list_tables, list_views, list_indexes, table, view or diff_against",
+                 list_schemas, list_tables, list_views, list_indexes, describe_schema, table, view or \
+                 diff_against",
             )),
             (Some(_), Some(_)) => Err(PlenumError::invalid_input(
                 "Multiple introspect operations specified. Give exactly one",
