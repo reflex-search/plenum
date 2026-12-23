@@ -27,6 +27,8 @@ pub mod mysql;
 pub mod duckdb;
 
 pub use connection::{ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig};
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb"))]
+use query::Page;
 pub use query::{
     apply_byte_budget, Capabilities, ExplainFormat, ExplainPlanNode, QueryResult, TimeOnlyResult,
 };
@@ -144,7 +146,7 @@ pub async fn execute(
     params: &[serde_json::Value],
     caps: &Capabilities,
 ) -> Result<QueryResult> {
-    match config.engine {
+    let mut result: QueryResult = match config.engine {
         #[cfg(feature = "sqlite")]
         DatabaseType::SQLite => sqlite::SqliteEngine::execute(config, sql, params, caps).await,
         #[cfg(not(feature = "sqlite"))]
@@ -163,7 +165,11 @@ pub async fn execute(
         DatabaseType::DuckDB => duckdb::DuckDbEngine::execute(config, sql, params, caps).await,
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+    }?;
+    if let Some(max_bytes) = caps.max_bytes {
+        apply_byte_budget(&mut result, max_bytes);
     }
+    Ok(result)
 }
 
 /// Check `sql` for the configured engine, then execute it.

@@ -3,22 +3,17 @@
 use std::time::{Duration, Instant};
 
 use mysql_async::prelude::{Protocol, Queryable};
-use mysql_async::{Conn, Params, Row};
+use mysql_async::{Conn, Params};
 
 use super::error::{engine_error, is_not_preparable, query_error};
 use super::values::{json_to_param, row_to_json};
 use super::{explain, sql};
 use crate::capability::ReadOnlySql;
-use crate::engine::{Capabilities, ExplainFormat, QueryResult};
+use crate::engine::{Capabilities, ExplainFormat, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
 /// The server's own `MAX_EXECUTION_TIME` is this much longer than the client's deadline.
 const SERVER_TIMEOUT_GRACE: Duration = Duration::from_secs(5);
-
-pub(super) enum Outcome {
-    Rows(Vec<Row>),
-    Affected(u64),
-}
 
 pub(super) async fn run(
     conn: &mut Conn,
@@ -67,27 +62,27 @@ async fn dispatch(
             )
         })?;
         let plan = explain::structured(conn, &explained).await?;
-        return Ok(QueryResult { plan: Some(plan), ..empty_result() });
+        return Ok(QueryResult { plan: Some(plan), ..QueryResult::default() });
     }
 
-    let outcome = if params.is_empty() {
-        run_text(conn, statement.as_str(), "execute query").await?
-    } else {
-        let params = params.iter().map(json_to_param).collect::<Result<_>>()?;
-        let result = conn.exec_iter(statement.as_str(), Params::Positional(params)).await;
-        collect(result, "execute query").await?
-    };
-    Ok(match outcome {
-        Outcome::Rows(rows) => page(rows, caps)?,
-        Outcome::Affected(rows) => QueryResult { rows_affected: Some(rows), ..empty_result() },
-    })
+    if params.is_empty() {
+        return run_text(conn, statement.as_str(), "execute query", caps).await;
+    }
+    let params = params.iter().map(json_to_param).collect::<Result<_>>()?;
+    let result = conn.exec_iter(statement.as_str(), Params::Positional(params)).await;
+    read(result, "execute query", caps).await
 }
 
 /// Run one statement over the text protocol, which transaction control needs.
 ///
 /// The protocol runs every statement in the string, so the server must first
 /// parse it as a single one.
-pub(super) async fn run_text(conn: &mut Conn, sql: &str, action: &str) -> Result<Outcome> {
+pub(super) async fn run_text(
+    conn: &mut Conn,
+    sql: &str,
+    action: &str,
+    caps: &Capabilities,
+) -> Result<QueryResult> {
     match conn.prep(sql).await {
         Ok(_) => {}
         Err(e) if is_not_preparable(&e) => {
@@ -95,50 +90,39 @@ pub(super) async fn run_text(conn: &mut Conn, sql: &str, action: &str) -> Result
         }
         Err(e) => return Err(query_error(action, &e)),
     }
-    collect(conn.query_iter(sql).await, action).await
+    read(conn.query_iter(sql).await, action, caps).await
 }
 
-async fn collect<P: Protocol>(
+/// Read rows until a limit is reached. The rest stays unread.
+async fn read<P: Protocol>(
     result: mysql_async::Result<mysql_async::QueryResult<'_, '_, P>>,
     action: &str,
-) -> Result<Outcome> {
+    caps: &Capabilities,
+) -> Result<QueryResult> {
     let mut result = result.map_err(|e| query_error(action, &e))?;
-    if result.columns_ref().is_empty() {
+    let columns: Vec<_> =
+        result.columns_ref().iter().map(|column| column.name_str().to_string()).collect();
+    if columns.is_empty() {
         let affected = result.affected_rows();
         result.drop_result().await.map_err(|e| query_error(action, &e))?;
-        return Ok(Outcome::Affected(affected));
+        return Ok(QueryResult { rows_affected: Some(affected), ..QueryResult::default() });
     }
-    result.collect().await.map(Outcome::Rows).map_err(|e| query_error(action, &e))
+    let mut to_skip = caps.offset.unwrap_or(0);
+    let mut page = Page::new(caps);
+    while let Some(row) = result.next().await.map_err(|e| query_error(action, &e))? {
+        if to_skip > 0 {
+            to_skip -= 1;
+        } else if !page.push(row_to_json(row)?) {
+            break;
+        }
+    }
+    Ok(page.into_result(columns))
 }
 
-/// Column names come from the first row, so an empty result has none.
-fn page(rows: Vec<Row>, caps: &Capabilities) -> Result<QueryResult> {
-    let columns = rows.first().map_or_else(Vec::new, |row| {
-        row.columns_ref().iter().map(|column| column.name_str().to_string()).collect()
-    });
-    let offset = caps.offset.unwrap_or(0);
-    let max_rows = caps.max_rows.unwrap_or(usize::MAX);
-    Ok(QueryResult {
-        columns,
-        rows_truncated: rows.len().saturating_sub(offset) > max_rows,
-        rows: rows
-            .into_iter()
-            .skip(offset)
-            .take(max_rows)
-            .map(row_to_json)
-            .collect::<Result<_>>()?,
-        ..empty_result()
-    })
-}
-
-const fn empty_result() -> QueryResult {
-    QueryResult {
-        columns: Vec::new(),
-        rows: Vec::new(),
-        rows_affected: None,
-        execution_ms: 0,
-        rows_truncated: false,
-        truncated_by: None,
-        plan: None,
+/// Whether the server may still be working on the statement that gave `result`.
+pub(super) const fn left_early(result: &Result<QueryResult>) -> bool {
+    match result {
+        Ok(result) => result.rows_truncated,
+        Err(e) => matches!(e, PlenumError::QueryTimeout(_)),
     }
 }

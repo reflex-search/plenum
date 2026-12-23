@@ -78,6 +78,10 @@ pub(super) fn set_max_execution_time(limit: Duration) -> String {
     format!("SET SESSION MAX_EXECUTION_TIME = {}", limit.as_millis())
 }
 
+pub(super) fn kill_query(connection_id: u32) -> String {
+    format!("KILL QUERY {connection_id}")
+}
+
 pub(super) fn explain_json(statement: &str) -> String {
     format!("EXPLAIN FORMAT=JSON {statement}")
 }

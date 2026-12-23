@@ -3,25 +3,27 @@
 use mysql_async::Conn;
 use serde_json::Value;
 
-use super::query::{run_text, Outcome};
+use super::query::run_text;
 use super::sql;
-use super::values::column;
-use crate::engine::ExplainPlanNode;
+use crate::engine::{Capabilities, ExplainPlanNode};
 use crate::error::{PlenumError, Result};
 
 pub(super) async fn structured(conn: &mut Conn, statement: &str) -> Result<ExplainPlanNode> {
-    let outcome =
-        run_text(conn, &sql::explain_json(statement), "execute EXPLAIN FORMAT=JSON").await?;
-    let Outcome::Rows(rows) = outcome else {
-        return Err(PlenumError::query_failed("EXPLAIN FORMAT=JSON returned no rows"));
-    };
-    let row = rows
+    let explained = run_text(
+        conn,
+        &sql::explain_json(statement),
+        "execute EXPLAIN FORMAT=JSON",
+        &Capabilities::default(),
+    )
+    .await?;
+    let text = explained
+        .rows
         .first()
+        .and_then(|row| row.first()?.as_str())
         .ok_or_else(|| PlenumError::query_failed("EXPLAIN FORMAT=JSON returned no rows"))?;
-    let plan: Value =
-        serde_json::from_str(&column::<String>(row, 0, "EXPLAIN plan")?).map_err(|e| {
-            PlenumError::query_failed(format!("Failed to parse EXPLAIN JSON from MySQL: {e}"))
-        })?;
+    let plan: Value = serde_json::from_str(text).map_err(|e| {
+        PlenumError::query_failed(format!("Failed to parse EXPLAIN JSON from MySQL: {e}"))
+    })?;
     let query_block = plan.get("query_block").ok_or_else(|| {
         PlenumError::query_failed("Unexpected MySQL EXPLAIN JSON structure (missing query_block)")
     })?;

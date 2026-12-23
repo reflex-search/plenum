@@ -13,6 +13,9 @@ use crate::error::{PlenumError, Result};
 /// How long closing may take when the server is still busy with an abandoned query.
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 
+/// How long the rest of a result may take to arrive before the query is stopped instead.
+const DRAIN_LIMIT: Duration = Duration::from_millis(50);
+
 /// Open a connection whose session is read-only. Pass it to [`close`] on every path.
 pub(super) async fn open(config: &ConnectionConfig) -> Result<Conn> {
     let mut conn = Conn::new(build_options(config)?)
@@ -26,6 +29,24 @@ pub(super) async fn open(config: &ConnectionConfig) -> Result<Conn> {
         Ok(()) => Ok(conn),
         Err(e) => close(conn, Err(e)).await,
     }
+}
+
+/// Close a connection that may still have rows to send.
+///
+/// Closing reads them, so when there are too many the server is told to stop from a second
+/// connection. That is best effort: without it, the server stops at the next rows it sends,
+/// because the first connection is gone.
+pub(super) async fn abandon(conn: Conn, config: &ConnectionConfig) {
+    let id = conn.id();
+    if matches!(tokio::time::timeout(DRAIN_LIMIT, conn.disconnect()).await, Ok(Ok(()))) {
+        return;
+    }
+    let stop = async {
+        let mut conn = open(config).await?;
+        let stopped = conn.query_drop(sql::kill_query(id)).await;
+        close(conn, stopped.map_err(|e| engine_error("stop the query", &e))).await
+    };
+    let _ = tokio::time::timeout(CLOSE_LIMIT, stop).await;
 }
 
 /// Close the connection and return `result`. The operation's own error wins over a close error.
