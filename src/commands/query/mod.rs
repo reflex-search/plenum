@@ -139,16 +139,13 @@ pub async fn run(
 
     let capabilities = Capabilities {
         max_rows: input.max_rows,
-        max_bytes: None,
+        max_bytes: input.max_bytes,
         timeout_ms: input.timeout_ms,
         offset: input.offset,
         explain_format: input.explain_format,
     };
-    let mut result =
+    let result =
         engine::execute(&config, &sql, &input.params, &capabilities).await.map_err(&on_engine)?;
-    if let Some(max_bytes) = input.max_bytes {
-        engine::apply_byte_budget(&mut result, max_bytes);
-    }
 
     let meta = Metadata::with_query(
         result.execution_ms,

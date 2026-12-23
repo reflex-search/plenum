@@ -1650,3 +1650,112 @@ mysql_matrix!(
     mysql84_connect_reports_rights_to_write,
     connect_reports_rights_to_write
 );
+
+/// Run `sql` with limits and return the envelope.
+fn limited(home: &Path, dsn: &str, sql: &str, limits: &[&str]) -> Value {
+    let mut args = vec!["query", "--dsn", dsn, "--sql", sql];
+    args.extend_from_slice(limits);
+    let (_, stdout) = run_plenum(home, &args);
+    serde_json::from_str(stdout.trim()).expect("stdout is JSON")
+}
+
+/// Nothing past the limits is read: the subquery fails from row 1002 on.
+fn query_stops_at_the_limits(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let fails_later = "SELECT a.n, (SELECT b.n FROM bulk_rows b WHERE b.n <= a.n - 1000 LIMIT 2)
+                       FROM bulk_rows a WHERE a.n > 0 ORDER BY a.n";
+    assert_eq!(error_code(&limited(&home, &dsn, fails_later, &[])), "QUERY_FAILED");
+    for (limits, first, count) in [
+        (&["--max-rows", "10"][..], 1, 10),
+        (&["--max-rows", "10", "--offset", "900"], 901, 10),
+        (&["--max-bytes", "100"], 1, 9),
+    ] {
+        for bound in [false, true] {
+            let first = if bound { Value::from(first) } else { Value::from(first.to_string()) };
+            let sql = if bound { fails_later.replace("> 0", "> ?") } else { fails_later.into() };
+            let param: &[&str] = if bound { &["--param=0"] } else { &[] };
+            let envelope = limited(&home, &dsn, &sql, &[limits, param].concat());
+            let context = format!("{limits:?} {param:?}: {envelope}");
+            assert_eq!(envelope.pointer("/data/rows/0/0"), Some(&first), "{context}");
+            assert_eq!(envelope["meta"]["has_more"], true, "{context}");
+            if !bound {
+                assert_eq!(envelope["meta"]["rows_returned"], count, "{context}");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_stops_at_the_limits,
+    mysql84_query_stops_at_the_limits,
+    query_stops_at_the_limits
+);
+
+/// Pages end exactly where the rows end, and a result without rows still names its columns.
+fn query_pages_end_with_the_rows(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    for (limits, count, has_more) in [
+        (&["--max-rows", "1500"][..], 1500, false),
+        (&["--max-rows", "1499"], 1499, true),
+        (&["--offset", "1000"], 500, false),
+        (&["--offset", "1000", "--max-rows", "500"], 500, false),
+        (&["--offset", "1500", "--max-rows", "5"], 0, false),
+        (&["--max-rows", "0"], 0, true),
+        (&["--max-bytes", "1000000"], 1500, false),
+    ] {
+        for (sql, param) in [
+            ("SELECT n FROM bulk_rows WHERE n > 0 ORDER BY n", &[][..]),
+            ("SELECT n FROM bulk_rows WHERE n > ? ORDER BY n", &["--param=0"]),
+        ] {
+            let envelope = limited(&home, &dsn, sql, &[limits, param].concat());
+            assert_eq!(envelope["meta"]["rows_returned"], count, "{limits:?}: {envelope}");
+            assert_eq!(envelope["meta"]["has_more"], has_more, "{limits:?}: {envelope}");
+            assert_eq!(envelope["data"]["columns"], serde_json::json!(["n"]), "{limits:?}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_pages_end_with_the_rows,
+    mysql84_query_pages_end_with_the_rows,
+    query_pages_end_with_the_rows
+);
+
+/// A query that is left early or times out does not go on in the server, although this one would
+/// send its next row only after 60 seconds. The server may need 5 seconds longer than the client:
+/// Plenum only closes the connection.
+fn query_left_early_ends_on_the_server(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let slow = format!(
+        "SELECT REPEAT('x', 40000), SLEEP(IF(n > 5, 60, 0)) AS {tag} FROM bulk_rows ORDER BY n"
+    );
+    let envelope = limited(&home, &dsn, &slow, &["--max-rows", "2"]);
+    assert_eq!(envelope["meta"]["rows_returned"], 2, "{tag}");
+    let envelope = limited(&home, &dsn, &slow, &["--timeout-ms", "1000"]);
+    assert_eq!(error_code(&envelope), "QUERY_TIMEOUT", "{envelope}");
+
+    let still_there = format!(
+        "SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.processlist
+         WHERE info LIKE '%AS {tag} FROM%' AND id <> CONNECTION_ID()"
+    );
+    let gone = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0") == Some(&Value::from("0"))
+    });
+    assert!(gone, "the server is still running the query");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_left_early_ends_on_the_server,
+    mysql84_query_left_early_ends_on_the_server,
+    query_left_early_ends_on_the_server
+);

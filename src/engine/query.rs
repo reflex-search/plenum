@@ -97,18 +97,57 @@ pub struct QueryResult {
     pub plan: Option<ExplainPlanNode>,
 }
 
+/// Collects rows until a limit is reached, so an engine knows when to stop reading.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb"))]
+pub struct Page {
+    pub rows: Vec<Vec<serde_json::Value>>,
+    max_rows: Option<usize>,
+    budget: ByteBudget,
+    truncated: bool,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb"))]
+impl Page {
+    pub const fn new(caps: &Capabilities) -> Self {
+        let budget = ByteBudget(caps.max_bytes);
+        Self { rows: Vec::new(), max_rows: caps.max_rows, budget, truncated: false }
+    }
+
+    /// `false` once no more rows are needed. The row that breaks the byte budget is kept for
+    /// [`apply_byte_budget`] to find; one past `max_rows` is not.
+    pub fn push(&mut self, row: Vec<serde_json::Value>) -> bool {
+        if self.max_rows.is_some_and(|max| self.rows.len() >= max) {
+            self.truncated = true;
+            return false;
+        }
+        self.truncated = !self.budget.spend(&row);
+        self.rows.push(row);
+        !self.truncated
+    }
+
+    pub fn into_result(self, columns: Vec<String>) -> QueryResult {
+        let Self { rows, truncated: rows_truncated, .. } = self;
+        QueryResult { columns, rows, rows_truncated, ..QueryResult::default() }
+    }
+}
+
+/// The serialized bytes that rows may still take, or no limit.
+struct ByteBudget(Option<usize>);
+
+impl ByteBudget {
+    /// `false` when `row` no longer fits.
+    fn spend(&mut self, row: &[serde_json::Value]) -> bool {
+        let Some(left) = self.0 else { return true };
+        let size = serde_json::to_string(row).map_or(usize::MAX, |json| json.len());
+        self.0 = Some(left.saturating_sub(size));
+        size <= left
+    }
+}
+
 /// Drop trailing rows so the serialized rows fit in `max_bytes`, and mark the result truncated.
 pub fn apply_byte_budget(result: &mut QueryResult, max_bytes: usize) {
-    let mut used: usize = 0;
-    let fitting = result
-        .rows
-        .iter()
-        .take_while(|row| {
-            let size = serde_json::to_string(row).map_or(usize::MAX, |json| json.len());
-            used = used.saturating_add(size);
-            used <= max_bytes
-        })
-        .count();
+    let mut budget = ByteBudget(Some(max_bytes));
+    let fitting = result.rows.iter().take_while(|row| budget.spend(row)).count();
     if fitting < result.rows.len() {
         result.rows.truncate(fitting);
         result.rows_truncated = true;
@@ -128,4 +167,53 @@ pub struct TimeOnlyResult {
     /// Whether a limit cut the rows, so more matched than were counted; present when true
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rows_truncated: bool,
+}
+
+#[cfg(all(
+    test,
+    any(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb")
+))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Push `[0]`, `[1]`, ... (3 bytes each) until the page has enough.
+    fn read(max_rows: Option<usize>, max_bytes: Option<usize>, available: i32) -> (Page, i32) {
+        let mut page = Page::new(&Capabilities { max_rows, max_bytes, ..Capabilities::default() });
+        let mut read = 0;
+        while read < available {
+            read += 1;
+            if !page.push(vec![json!(read - 1)]) {
+                break;
+            }
+        }
+        (page, read)
+    }
+
+    #[test]
+    fn a_page_stops_reading_one_row_past_a_limit() {
+        for (max_rows, max_bytes, rows, read_rows, truncated, by_bytes) in [
+            (None, None, 9, 9, false, false),
+            (Some(9), None, 9, 9, false, false),
+            (Some(2), None, 2, 3, true, false),
+            (Some(0), None, 0, 1, true, false),
+            (None, Some(6), 2, 3, true, true),
+            (None, Some(8), 2, 3, true, true),
+            (None, Some(0), 0, 1, true, true),
+            (None, Some(27), 9, 9, false, false),
+            (Some(2), Some(6), 2, 3, true, false),
+            (Some(3), Some(6), 2, 3, true, true),
+        ] {
+            let case = format!("max_rows {max_rows:?}, max_bytes {max_bytes:?}");
+            let (page, read) = read(max_rows, max_bytes, 9);
+            let mut result = page.into_result(vec!["n".to_string()]);
+            if let Some(max_bytes) = max_bytes {
+                apply_byte_budget(&mut result, max_bytes);
+            }
+            assert_eq!(result.rows.len(), rows, "{case}");
+            assert_eq!(read, read_rows, "{case}");
+            assert_eq!(result.rows_truncated, truncated, "{case}");
+            assert_eq!(result.truncated_by.is_some(), by_bytes, "{case}");
+        }
+    }
 }
