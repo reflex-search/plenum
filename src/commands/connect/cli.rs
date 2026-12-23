@@ -103,7 +103,7 @@ fn address(stored: &StoredConnection) -> String {
     let config = &stored.config;
     let unknown = || "?".to_string();
     match config.engine {
-        DatabaseType::Postgres | DatabaseType::MySQL => format!(
+        DatabaseType::Postgres | DatabaseType::MySQL | DatabaseType::ClickHouse => format!(
             "{}://{}@{}:{}",
             config.engine,
             config.user.clone().unwrap_or_else(unknown),
@@ -119,13 +119,22 @@ fn address(stored: &StoredConnection) -> String {
 
 fn wizard(name: Option<String>) -> Result<Answers> {
     tell_user("\n=== Create New Database Connection ===\n");
-    let engines =
-        [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite, DatabaseType::DuckDB];
+    let engines = [
+        DatabaseType::Postgres,
+        DatabaseType::MySQL,
+        DatabaseType::SQLite,
+        DatabaseType::DuckDB,
+        DatabaseType::ClickHouse,
+    ];
     let engine = engines[select("Select database engine", &engines)?];
     let mut fields = ConnectionFields::default();
     match engine {
-        DatabaseType::Postgres | DatabaseType::MySQL => {
-            let default_port = if engine == DatabaseType::Postgres { 5432 } else { 3306 };
+        DatabaseType::Postgres | DatabaseType::MySQL | DatabaseType::ClickHouse => {
+            let default_port = match engine {
+                DatabaseType::Postgres => 5432,
+                DatabaseType::MySQL => 3306,
+                _ => 8123,
+            };
             fields.host = Some(text(input("Host").default("localhost".to_string()))?);
             fields.port = Some(text(input("Port").default(default_port))?);
             fields.user = Some(text(input("Username"))?);

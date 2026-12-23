@@ -48,7 +48,8 @@
         "connected_database",
         "database_version",
         "server_info",
-        "user"
+        "user",
+        "write_access"
       ],
       "properties": {
         "connected_database": {
@@ -66,6 +67,14 @@
         "user": {
           "description": "Connected user name",
           "type": "string"
+        },
+        "write_access": {
+          "description": "Whether the connected user could write if Plenum were not in the way",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WriteAccess"
+            }
+          ]
         }
       }
     },
@@ -125,6 +134,29 @@
             "string",
             "null"
           ]
+        }
+      }
+    },
+    "WriteAccess": {
+      "description": "What the database user may do outside Plenum. A report only: Plenum never writes.",
+      "type": "object",
+      "required": [
+        "reasons"
+      ],
+      "properties": {
+        "can_write": {
+          "description": "`true`: holds a right to change data, schema or server. `false`: every right that was checked is absent. `null`: could not be determined.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reasons": {
+          "description": "The rights behind the answer, or why there is none. Sorted, one right each, at most 20; a last entry `and N more` counts what was left out.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     }

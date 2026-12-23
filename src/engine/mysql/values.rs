@@ -29,7 +29,9 @@ pub(super) fn json_to_param(value: &Json) -> Result<Value> {
             } else if let Some(f) = n.as_f64() {
                 Value::Double(f)
             } else {
-                return Err(PlenumError::invalid_input(format!("Cannot bind number {n}")));
+                return Err(PlenumError::invalid_input(
+                    "A numeric parameter is not a MySQL number",
+                ));
             }
         }
         Json::String(s) => Value::Bytes(s.clone().into_bytes()),

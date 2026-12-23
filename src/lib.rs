@@ -29,10 +29,11 @@ pub use config::{
     ConfigLocation, ConnectionRegistry, KeychainEntry, StoredConnection,
 };
 pub use engine::{
-    apply_byte_budget, Capabilities, ColumnChange, ColumnInfo, ConnectionConfig, ConnectionInfo,
-    DatabaseEngine, DatabaseType, DefinitionChange, ExplainFormat, ExplainPlanNode, ForeignKeyInfo,
-    IndexInfo, IndexSummary, IntrospectResult, PrimaryKeyChange, QueryResult, SchemaDiff,
-    SchemaInfo, TableDiff, TableInfo, TimeOnlyResult, ViewDiff, ViewInfo,
+    apply_byte_budget, Capabilities, CheckConstraintInfo, ColumnChange, ColumnInfo,
+    ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, DefinitionChange,
+    ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectResult,
+    PrimaryKeyChange, QueryResult, SchemaDiff, SchemaInfo, TableDiff, TableInfo, TimeOnlyResult,
+    ViewDiff, ViewInfo, WriteAccess,
 };
 pub use error::{PlenumError, Result};
 pub use output::{

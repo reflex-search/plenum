@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::engine::ConnectionConfig;
+use crate::engine::{ConnectionConfig, SslMode, TlsConfig};
 use crate::error::{PlenumError, Result};
 
 type Network = (String, String, String, u16, String);
@@ -15,20 +15,66 @@ pub(super) fn parse_dsn(dsn: &str) -> Result<ConnectionConfig> {
     if let Some(rest) =
         dsn.strip_prefix("postgres://").or_else(|| dsn.strip_prefix("postgresql://"))
     {
+        let (rest, tls) = split_tls("PostgreSQL", rest)?;
         let (user, password, host, port, database) = network("PostgreSQL", rest, 5432)?;
-        Ok(ConnectionConfig::postgres(host, port, user, password, database))
+        let config = ConnectionConfig::postgres(host, port, user, password, database);
+        Ok(ConnectionConfig { tls, ..config })
     } else if let Some(rest) = dsn.strip_prefix("mysql://") {
+        let (rest, tls) = split_tls("MySQL", rest)?;
         let (user, password, host, port, database) = network("MySQL", rest, 3306)?;
-        Ok(ConnectionConfig::mysql(host, port, user, password, database))
+        let config = ConnectionConfig::mysql(host, port, user, password, database);
+        Ok(ConnectionConfig { tls, ..config })
+    } else if let Some(rest) = dsn.strip_prefix("clickhouse://") {
+        if rest.contains('?') {
+            return Err(PlenumError::invalid_input(
+                "Invalid ClickHouse DSN: options after '?' are not supported. For TLS use \
+                 --ssl-mode, --ssl-ca, --ssl-cert and --ssl-key, for a time limit --timeout-ms \
+                 (over MCP ssl_mode, ssl_ca and so on), and write a '?' in the password as %3F",
+            ));
+        }
+        let (user, password, host, port, database) = network("ClickHouse", rest, 8123)?;
+        Ok(ConnectionConfig::clickhouse(host, port, user, password, database))
     } else if let Some(rest) = dsn.strip_prefix("sqlite:") {
         Ok(ConnectionConfig::sqlite(file_path("SQLite", rest)?))
     } else if let Some(rest) = dsn.strip_prefix("duckdb:") {
         Ok(ConnectionConfig::duckdb(file_path("DuckDB", rest)?))
     } else {
         Err(PlenumError::invalid_input(
-            "Unrecognized DSN scheme. Use postgres://, postgresql://, mysql://, sqlite:, or duckdb:",
+            "Unrecognized DSN scheme. Use postgres://, postgresql://, mysql://, clickhouse://, \
+             sqlite:, or duckdb:",
         ))
     }
+}
+
+/// Split off the options and apply `sslmode`. Any other option about TLS is refused, because the
+/// connection would be less safe than it asks for. The rest are ignored.
+fn split_tls<'a>(engine: &str, rest: &'a str) -> Result<(&'a str, Option<TlsConfig>)> {
+    let (rest, options) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut tls = None;
+    for option in options.split('&') {
+        let (name, value) = option.split_once('=').unwrap_or((option, ""));
+        let decode = |text| percent_decode(text).unwrap_or_default();
+        let name = decode(name).to_ascii_lowercase();
+        if !name.contains("ssl") && !name.contains("tls") {
+            continue;
+        }
+        let sslmode = serde_json::from_value::<SslMode>(decode(value).into()).ok();
+        match sslmode.filter(|_| name == "sslmode" && tls.is_none()) {
+            Some(sslmode) => {
+                let (ca_cert, client_cert, client_key) = (None, None, None);
+                tls = Some(TlsConfig { sslmode, ca_cert, client_cert, client_key });
+            }
+            None => {
+                return Err(PlenumError::invalid_input(format!(
+                    "Invalid {engine} DSN: the only TLS option it can hold is one sslmode, which \
+                     is disable, require, verify-ca or verify-full. For certificates use \
+                     --ssl-mode with --ssl-ca, --ssl-cert and --ssl-key (over MCP ssl_mode, \
+                     ssl_ca and so on)"
+                )))
+            }
+        }
+    }
+    Ok((rest, tls))
 }
 
 fn network(engine: &str, rest: &str, default_port: u16) -> Result<Network> {
@@ -45,9 +91,8 @@ fn file_path(engine: &str, rest: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
-/// Parse `user[:password]@host[:port]/database[?ignored]`.
+/// Parse `user[:password]@host[:port]/database`.
 fn parse_network_authority(rest: &str, default_port: u16) -> std::result::Result<Network, String> {
-    let rest = rest.split('?').next().unwrap_or(rest);
     let (userinfo, hostinfo) = if let Some(at_pos) = rest.rfind('@') {
         (&rest[..at_pos], &rest[at_pos + 1..])
     } else {
@@ -162,10 +207,45 @@ mod tests {
     }
 
     #[test]
-    fn postgres_query_string_stripped() {
-        let cfg = parse_dsn("postgres://alice:secret@localhost:5432/mydb?sslmode=require").unwrap();
-        assert_eq!(cfg.database.as_deref(), Some("mydb"));
-        assert_eq!(cfg.host.as_deref(), Some("localhost"));
+    fn sslmode_is_applied_and_options_without_tls_are_ignored() {
+        for (options, sslmode) in [
+            ("", None),
+            ("?", None),
+            ("?application_name=x&connect_timeout=5", None),
+            ("?sslmode=disable", Some(SslMode::Disable)),
+            ("?sslmode=require&channel_binding=prefer", Some(SslMode::Require)),
+            ("?application_name=x&sslmode=verify-ca", Some(SslMode::VerifyCa)),
+            ("?SSLMODE=verify%2Dfull", Some(SslMode::VerifyFull)),
+        ] {
+            for scheme in ["postgres", "postgresql", "mysql"] {
+                let config = parse_dsn(&format!("{scheme}://u:p@h/app{options}")).unwrap();
+                assert_eq!(config.tls.map(|tls| tls.sslmode), sslmode, "{scheme} {options}");
+                assert_eq!(config.database.as_deref(), Some("app"), "{scheme} {options}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_tls_option_that_cannot_be_applied_is_refused_without_repeating_it() {
+        for options in [
+            "sslmode=prefer",
+            "sslmode=s3cret",
+            "sslmode",
+            "sslmode=require&sslmode=disable",
+            "sslmode=require&sslrootcert=s3cret",
+            "ssl-mode=REQUIRED",
+            "s%73lmode=s3cret",
+            "tls=s3cret",
+            "useSSL=true",
+        ] {
+            for (scheme, engine) in [("postgres", "PostgreSQL"), ("mysql", "MySQL")] {
+                let error = parse_dsn(&format!("{scheme}://u:hunter2@h/d?{options}")).unwrap_err();
+                assert_eq!(error.error_code(), "INVALID_INPUT", "{options}");
+                let message = error.message();
+                assert!(message.contains(engine) && message.contains("--ssl-mode"), "{message}");
+                assert!(!message.contains("s3cret") && !message.contains("hunter2"), "{message}");
+            }
+        }
     }
 
     #[test]
@@ -225,6 +305,35 @@ mod tests {
     fn mysql_missing_database_fails() {
         let err = parse_dsn("mysql://root:hunter2@localhost").unwrap_err();
         assert!(err.message().contains("Invalid MySQL DSN"));
+    }
+
+    #[test]
+    fn clickhouse_full_url_and_default_port() {
+        let cfg = parse_dsn("clickhouse://agent:hunter2@ch.example.com:18123/logs").unwrap();
+        assert_eq!(cfg.engine, DatabaseType::ClickHouse);
+        assert_eq!(cfg.host.as_deref(), Some("ch.example.com"));
+        assert_eq!(cfg.port, Some(18123));
+        assert_eq!(cfg.user.as_deref(), Some("agent"));
+        assert_eq!(cfg.password.as_deref(), Some("hunter2"));
+        assert_eq!(cfg.database.as_deref(), Some("logs"));
+        assert_eq!(parse_dsn("clickhouse://agent:hunter2@h/logs").unwrap().port, Some(8123));
+    }
+
+    #[test]
+    fn clickhouse_options_are_refused_and_not_dropped() {
+        for options in ["?sslmode=require", "?secure=s3cret", "?s3cret", "?"] {
+            let err = parse_dsn(&format!("clickhouse://agent:hunter2@h/logs{options}"));
+            let message = err.unwrap_err().message();
+            assert!(message.contains("--ssl-mode"), "got: {message}");
+            assert!(!message.contains("s3cret") && !message.contains("hunter2"), "got: {message}");
+        }
+    }
+
+    #[test]
+    fn clickhouse_missing_database_fails() {
+        let err = parse_dsn("clickhouse://agent:hunter2@localhost").unwrap_err();
+        assert!(err.message().contains("Invalid ClickHouse DSN"));
+        assert!(!err.message().contains("hunter2"));
     }
 
     #[test]

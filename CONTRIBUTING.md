@@ -20,7 +20,7 @@ cargo test --no-default-features --features sqlite,mysql,postgres
 
 ## Live database tests
 
-`scripts/test-live.sh` starts seeded MySQL 8.0, MySQL 8.4 and PostgreSQL 16 containers, runs the live suites and removes the containers. With `--keep` the containers stay up; remove them with:
+`scripts/test-live.sh` starts seeded MySQL 8.0, MySQL 8.4, PostgreSQL 16 and ClickHouse 25.8 containers, runs the live suites and removes the containers. With `--keep` the containers stay up; remove them with:
 
 ```bash
 docker compose -f tests/live/compose.yaml down --volumes
@@ -29,7 +29,7 @@ docker compose -f tests/live/compose.yaml down --volumes
 To use servers you already have, export the DSN variables named in CLAUDE.md and run:
 
 ```bash
-cargo test --test live_mysql --test live_postgres --test live_read_only -- --include-ignored
+cargo test --test live_mysql --test live_postgres --test live_clickhouse --test live_read_only -- --include-ignored
 ```
 
 ## Pull requests

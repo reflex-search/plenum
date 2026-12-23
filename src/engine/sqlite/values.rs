@@ -12,7 +12,7 @@ pub(super) fn from_json(value: &Json) -> Result<Value> {
         Json::Bool(b) => Value::Integer(i64::from(*b)),
         Json::Number(n) => {
             n.as_i64().map(Value::Integer).or_else(|| n.as_f64().map(Value::Real)).ok_or_else(
-                || PlenumError::invalid_input(format!("Parameter {n} is not a SQLite number")),
+                || PlenumError::invalid_input("A numeric parameter is not a SQLite number"),
             )?
         }
         Json::String(s) => Value::Text(s.clone()),

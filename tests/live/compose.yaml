@@ -4,6 +4,8 @@
 #   mysql80    -> host port ${PLENUM_TEST_MYSQL80_PORT:-43306}
 #   mysql84    -> host port ${PLENUM_TEST_MYSQL84_PORT:-43307}
 #   postgres16 -> host port ${PLENUM_TEST_POSTGRES16_PORT:-45432}
+#   clickhouse -> host port ${PLENUM_TEST_CLICKHOUSE_PORT:-48123}
+#                 and ${PLENUM_TEST_CLICKHOUSE_TLS_PORT:-48443} for HTTPS
 #
 # Each service seeds itself from vendor-specific SQL in tests/live/seed/
 # via /docker-entrypoint-initdb.d/, so a fresh `up` yields a fully seeded,
@@ -77,3 +79,25 @@ services:
       timeout: 5s
       retries: 60
       start_period: 10s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_DB: plenum_test
+      CLICKHOUSE_USER: plenum
+      CLICKHOUSE_PASSWORD: plenum_pw
+      # The seed creates users.
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ports:
+      - "${PLENUM_TEST_CLICKHOUSE_PORT:-48123}:8123"
+      - "${PLENUM_TEST_CLICKHOUSE_TLS_PORT:-48443}:8443"
+    volumes:
+      - ./seed/clickhouse:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # The container's own address is deliberate: the entrypoint's temporary
+      # init server listens only on 127.0.0.1, so this cannot pass mid-seed.
+      test: ["CMD-SHELL", "wget -qO- http://$$(hostname -i):8123/ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 20s

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
+use tokio_postgres::config::SslMode as DriverSslMode;
 use tokio_postgres::{Client, Config, NoTls};
 
 use super::error::{connection_error, describe, engine_error};
@@ -53,6 +54,10 @@ impl Session {
         &self.client
     }
 
+    pub(super) const fn client_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+
     /// Close the connection and return `result`, with the reason the connection broke if it did.
     pub(super) async fn close<T>(self, result: Result<T>) -> Result<T> {
         let Self { client, mut connection } = self;
@@ -88,7 +93,8 @@ fn with_cause(error: PlenumError, cause: &str) -> PlenumError {
     }
 }
 
-/// `*` as the database name selects the default `postgres` database.
+/// `*` as the database name selects the default `postgres` database. The driver is told the TLS
+/// mode, because by itself it falls back to plaintext when the server says it has no TLS.
 pub(super) fn build_config(config: &ConnectionConfig) -> Result<Config> {
     let host = config
         .host
@@ -117,6 +123,10 @@ pub(super) fn build_config(config: &ConnectionConfig) -> Result<Config> {
 
     let mut options = Config::new();
     options.host(host).port(port).user(user).password(password).dbname(database);
+    options.ssl_mode(match config.tls.as_ref().map(|tls| &tls.sslmode) {
+        None | Some(SslMode::Disable) => DriverSslMode::Disable,
+        Some(SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull) => DriverSslMode::Require,
+    });
     Ok(options)
 }
 
@@ -131,12 +141,10 @@ pub(super) fn tls_connector(tls: &TlsConfig) -> Result<Option<native_tls::TlsCon
             builder.danger_accept_invalid_hostnames(true);
         }
         SslMode::VerifyCa => {
-            builder.add_root_certificate(ca_certificate(tls, "verify-ca")?);
+            trust_only(&mut builder, ca_certificates(tls, "verify-ca")?);
             builder.danger_accept_invalid_hostnames(true);
         }
-        SslMode::VerifyFull => {
-            builder.add_root_certificate(ca_certificate(tls, "verify-full")?);
-        }
+        SslMode::VerifyFull => trust_only(&mut builder, ca_certificates(tls, "verify-full")?),
     }
 
     if let (Some(cert), Some(key)) = (&tls.client_cert, &tls.client_key) {
@@ -154,14 +162,28 @@ pub(super) fn tls_connector(tls: &TlsConfig) -> Result<Option<native_tls::TlsCon
     Ok(Some(connector))
 }
 
-fn ca_certificate(tls: &TlsConfig, mode: &str) -> Result<native_tls::Certificate> {
+/// Trust these certificates and not the ones that the system trusts.
+fn trust_only(
+    builder: &mut native_tls::TlsConnectorBuilder,
+    certificates: Vec<native_tls::Certificate>,
+) {
+    builder.disable_built_in_roots(true);
+    for certificate in certificates {
+        builder.add_root_certificate(certificate);
+    }
+}
+
+/// Every certificate in the CA file.
+fn ca_certificates(tls: &TlsConfig, mode: &str) -> Result<Vec<native_tls::Certificate>> {
     let path = tls.ca_cert.as_ref().ok_or_else(|| {
         PlenumError::connection_failed(format!(
             "sslmode={mode} requires a CA certificate (--ssl-ca)"
         ))
     })?;
-    native_tls::Certificate::from_pem(&read_file(path, "CA certificate")?)
-        .map_err(|_| PlenumError::connection_failed("Failed to parse CA certificate"))
+    native_tls::Certificate::stack_from_pem(&read_file(path, "CA certificate")?)
+        .ok()
+        .filter(|certificates| !certificates.is_empty())
+        .ok_or_else(|| PlenumError::connection_failed("Failed to parse CA certificate"))
 }
 
 fn read_file(path: &PathBuf, what: &str) -> Result<Vec<u8>> {

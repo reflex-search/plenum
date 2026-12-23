@@ -35,9 +35,17 @@ Each engine then opens a read-only session or file as a second barrier. `SECURIT
 
 ## Engines
 
-PostgreSQL, MySQL, SQLite and DuckDB each have a folder in `src/engine/` that implements `DatabaseEngine`: validate, introspect, execute. Engines share result types and nothing else. Only `src/engine/mod.rs` names the concrete engines.
+PostgreSQL, MySQL, SQLite, DuckDB and ClickHouse each have a folder in `src/engine/` that implements `DatabaseEngine`: validate, introspect, execute. Engines share result types and nothing else. Only `src/engine/mod.rs` names the concrete engines.
 
-SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop.
+Validating a connection also reports which rights to write the database user holds. Each engine reads them from its own catalogs, and a failed read makes the answer unknown instead of failing the test. For the embedded engines, `src/engine/file_access.rs` asks the operating system about the file.
+
+Every engine stops reading at `max_rows` or `max_bytes`; `Page` in `src/engine/query.rs` says when. PostgreSQL reads through a portal, so the server computes no more rows than were asked for, but it starts no parallel workers for a portal read in parts. With `max_bytes` each batch is sized by the rows before it, and its rows are read one at a time, so memory stays near the budget plus one row. MySQL streams, and closing the connection ends an unfinished query when the server next sends rows. On ClickHouse, Plenum asks the server to end a query whose connection closes. Plenum never sends `KILL`: behind a proxy the connection number may belong to someone else.
+
+PostgreSQL values with a JSON form of their own are read in binary. When a result has any other type, all of it is read as the server's own text through `FETCH`, so no type can make a query fail. That text needs ISO dates, hex `bytea` and full float digits, which are set for that one transaction.
+
+SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop. ClickHouse gets the same limit on both sides, and closing the connection ends the query.
+
+ClickHouse has no session: every HTTP request carries `readonly=1`, and Plenum first asks the server to confirm it. A user whose profile is already read-only may be forbidden to send settings. With `readonly = 1` in the profile, Plenum then sends none. It refuses the user if the profile lets a query end early and count as complete, and only its own deadline ends a slow call and the server may keep working on the query.
 
 ## Config
 
@@ -47,6 +55,14 @@ Only `src/config/store.rs` writes these files. A save locks `<config>.lock`, rea
 
 Only `src/config/credentials.rs` reads environment variables, runs password commands or opens the keychain.
 
+## The MCP server
+
+`src/mcp.rs` speaks the protocol and `src/mcp/tools.rs` describes and calls the tools.
+
+The server serves two protocol eras in one process. A request that names its version in `_meta` stands alone, as revision 2026-07-28 requires. An `initialize` request opens the older, handshake-based protocol, and is the only thing the server remembers between requests.
+
+With `--locked`, each tool accepts only the arguments in `Tool::arguments_when_locked`. The list names what is safe, so a new argument is refused until someone adds it, and a unit test fails until someone decides.
+
 ## Output
 
-The CLI prints one JSON envelope from `src/output.rs`. The MCP server returns the same data as a tool result. MCP errors carry Plenum's error code in `error.data.code`. `schemas/` holds the generated JSON Schemas.
+The CLI prints one JSON envelope from `src/output.rs`. The MCP server returns the same data as a tool result. A failed tool call is a result with `isError: true`, whose text is JSON with Plenum's `code` and `message`, so the model sees it. JSON-RPC errors are for protocol faults. `schemas/` holds the generated JSON Schemas.

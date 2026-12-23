@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Live-DB test harness for Plenum.
 #
-# Brings up seeded MySQL 8.0 / MySQL 8.4 / PostgreSQL 16 containers, exports
-# the PLENUM_TEST_*_DSN env contract, runs the live integration suites, and
-# tears everything down.
+# Brings up seeded MySQL 8.0 / MySQL 8.4 / PostgreSQL 16 / ClickHouse 25.8
+# containers, exports the PLENUM_TEST_*_DSN env contract, runs the live
+# integration suites, and tears everything down.
 #
 # Usage:
 #   scripts/test-live.sh          # up --wait → test → down --volumes
@@ -16,11 +16,13 @@
 #   PLENUM_TEST_MYSQL80_PORT    (default 43306)
 #   PLENUM_TEST_MYSQL84_PORT    (default 43307)
 #   PLENUM_TEST_POSTGRES16_PORT (default 45432)
+#   PLENUM_TEST_CLICKHOUSE_PORT (default 48123)
+#   PLENUM_TEST_CLICKHOUSE_TLS_PORT (default 48443)
 
 set -euo pipefail
 
 usage() {
-    sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 KEEP=0
@@ -56,6 +58,8 @@ fi
 MYSQL80_PORT="${PLENUM_TEST_MYSQL80_PORT:-43306}"
 MYSQL84_PORT="${PLENUM_TEST_MYSQL84_PORT:-43307}"
 POSTGRES16_PORT="${PLENUM_TEST_POSTGRES16_PORT:-45432}"
+CLICKHOUSE_PORT="${PLENUM_TEST_CLICKHOUSE_PORT:-48123}"
+CLICKHOUSE_TLS_PORT="${PLENUM_TEST_CLICKHOUSE_TLS_PORT:-48443}"
 
 echo "==> Starting live test databases (compose up --wait)" >&2
 compose up --wait
@@ -63,10 +67,13 @@ compose up --wait
 export PLENUM_TEST_MYSQL_DSN="mysql://plenum:plenum_pw@127.0.0.1:${MYSQL80_PORT}/plenum_test"
 export PLENUM_TEST_MYSQL84_DSN="mysql://plenum:plenum_pw@127.0.0.1:${MYSQL84_PORT}/plenum_test"
 export PLENUM_TEST_POSTGRES_DSN="postgres://plenum:plenum_pw@127.0.0.1:${POSTGRES16_PORT}/plenum_test"
+export PLENUM_TEST_CLICKHOUSE_DSN="clickhouse://plenum:plenum_pw@127.0.0.1:${CLICKHOUSE_PORT}/plenum_test"
+export PLENUM_TEST_CLICKHOUSE_TLS_DSN="clickhouse://plenum:plenum_pw@localhost:${CLICKHOUSE_TLS_PORT}/plenum_test"
 
 echo "==> Running live test suites" >&2
 cd "$REPO_ROOT"
-cargo test --test live_mysql --test live_postgres --test live_read_only -- --include-ignored
+cargo test --test live_mysql --test live_postgres --test live_clickhouse --test live_read_only \
+    -- --include-ignored
 
 if [[ "$KEEP" -eq 1 ]]; then
     cat >&2 <<EOF
@@ -74,6 +81,8 @@ if [[ "$KEEP" -eq 1 ]]; then
     export PLENUM_TEST_MYSQL_DSN="$PLENUM_TEST_MYSQL_DSN"
     export PLENUM_TEST_MYSQL84_DSN="$PLENUM_TEST_MYSQL84_DSN"
     export PLENUM_TEST_POSTGRES_DSN="$PLENUM_TEST_POSTGRES_DSN"
+    export PLENUM_TEST_CLICKHOUSE_DSN="$PLENUM_TEST_CLICKHOUSE_DSN"
+    export PLENUM_TEST_CLICKHOUSE_TLS_DSN="$PLENUM_TEST_CLICKHOUSE_TLS_DSN"
     Tear down with: docker compose -f tests/live/compose.yaml down --volumes
 EOF
 fi

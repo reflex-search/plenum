@@ -13,7 +13,7 @@ use crate::config::{self, KeychainEntry, StoredConnection};
 use crate::engine::{ConnectionConfig, DatabaseType, SslMode, TlsConfig};
 use crate::error::{PlenumError, Result};
 
-const ENGINES: &[&str] = &["postgres", "mysql", "sqlite", "duckdb"];
+const ENGINES: &[&str] = &["postgres", "mysql", "sqlite", "duckdb", "clickhouse"];
 const SSL_MODES: &[&str] = &["disable", "require", "verify-ca", "verify-full"];
 
 fn engine_schema(_: &mut SchemaGenerator) -> Schema {
@@ -34,20 +34,21 @@ pub struct ConnectionFields {
     #[schemars(schema_with = "engine_schema")]
     pub engine: Option<DatabaseType>,
 
-    /// Host (postgres/mysql).
+    /// Host (postgres/mysql/clickhouse).
     #[arg(long)]
     pub host: Option<String>,
 
-    /// Port (postgres/mysql), for example 5432 or 3306. There is no default.
+    /// Port (postgres/mysql/clickhouse), for example 5432, 3306, or the HTTP port 8123. There is no
+    /// default.
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Username (postgres/mysql).
+    /// Username (postgres/mysql/clickhouse).
     #[arg(long)]
     pub user: Option<String>,
 
-    /// Inline password (postgres/mysql). Prefer a reference (environment variable or keychain).
-    /// Always rejected by the MCP connect tool.
+    /// Inline password (postgres/mysql/clickhouse). Prefer a reference (environment variable or
+    /// keychain). Always rejected by the MCP connect tool.
     #[arg(long)]
     pub password: Option<String>,
 
@@ -69,7 +70,8 @@ pub struct ConnectionFields {
     #[arg(long)]
     pub keychain_account: Option<String>,
 
-    /// Database name (postgres/mysql). "*" connects without choosing one, for listing databases.
+    /// Database name (postgres/mysql/clickhouse). "*" connects without choosing one, for listing
+    /// databases.
     #[arg(long)]
     pub database: Option<String>,
 
@@ -77,13 +79,13 @@ pub struct ConnectionFields {
     #[arg(long)]
     pub file: Option<PathBuf>,
 
-    /// TLS mode (postgres/mysql).
+    /// TLS mode (postgres/mysql/clickhouse).
     #[arg(long, value_parser = choice::<SslMode>(SSL_MODES))]
     #[serde(default)]
     #[schemars(schema_with = "ssl_mode_schema")]
     pub ssl_mode: Option<SslMode>,
 
-    /// PEM CA certificate path. Required by verify-ca and verify-full.
+    /// PEM CA certificates path. Required by verify-ca and verify-full, which trust no others.
     #[arg(long)]
     pub ssl_ca: Option<PathBuf>,
 
@@ -99,8 +101,8 @@ pub struct ConnectionFields {
 /// How introspect and query choose their connection.
 #[derive(Default, clap::Args, Deserialize, JsonSchema)]
 pub struct Selection {
-    /// One-off connection URL: postgres://, postgresql://, mysql://, sqlite: or duckdb:.
-    /// Cannot be combined with a connection name or other connection fields, except TLS.
+    /// One-off connection URL: postgres://, postgresql://, mysql://, clickhouse://, sqlite: or
+    /// duckdb:. Cannot be combined with a connection name or other connection fields, except TLS.
     #[arg(long)]
     pub dsn: Option<String>,
 
@@ -128,20 +130,27 @@ impl Selection {
     /// `INVALID_INPUT` for contradictory or missing fields, `CONFIG_ERROR` when no saved connection
     /// matches.
     pub fn resolve(self, binding: &Binding) -> Result<ConnectionConfig> {
-        ConnectionSource::parse(self.dsn, self.connection, self.fields)?.resolve(binding)
+        let source = ConnectionSource::parse(self.dsn, self.connection, self.fields)?;
+        Ok(ConnectionConfig { isolated: binding.locked, ..source.resolve(binding)? })
     }
 }
 
-/// The connection a surface falls back to when a call names none.
+/// The connection a surface falls back to when a call names none, or uses always when locked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Binding {
+    source: Source,
+    locked: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Binding {
+enum Source {
     /// Saved connections of `path` (default: the current directory), and the one to use there.
     Project { path: Option<String>, name: Option<String> },
     /// A DSN read from exactly this environment variable at connection time.
     DsnEnv(String),
 }
 
-impl Default for Binding {
+impl Default for Source {
     fn default() -> Self {
         Self::Project { path: None, name: None }
     }
@@ -158,8 +167,8 @@ impl Binding {
         dsn_env: Option<String>,
     ) -> Result<Self> {
         match dsn_env {
-            None => Ok(Self::Project { path: project_path, name }),
-            Some(var) if project_path.is_none() && name.is_none() => Ok(Self::DsnEnv(var)),
+            None => Ok(Source::Project { path: project_path, name }.into()),
+            Some(var) if project_path.is_none() && name.is_none() => Ok(Source::DsnEnv(var).into()),
             Some(_) => Err(PlenumError::invalid_input(
                 "'--dsn-env' cannot be combined with '--project-path' or '--name': the DSN is \
                  already a complete connection",
@@ -167,11 +176,35 @@ impl Binding {
         }
     }
 
+    /// Lock to the bound connection, so that its engine keeps SQL from opening anything else.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` when the flags do not name one connection.
+    pub fn lock(self) -> Result<Self> {
+        match self.source {
+            Source::DsnEnv(_) | Source::Project { path: Some(_), name: Some(_) } => {
+                Ok(Self { locked: true, ..self })
+            }
+            Source::Project { .. } => Err(PlenumError::invalid_input(
+                "'--locked' needs the one connection to lock to: give '--project-path' with \
+                 '--name', or '--dsn-env'",
+            )),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_locked(&self) -> bool {
+        self.locked
+    }
+
     /// The binding for a call that names its own project, or this one.
     #[must_use]
     pub fn in_project(&self, project_path: Option<String>) -> Self {
-        project_path
-            .map_or_else(|| self.clone(), |path| Self::Project { path: Some(path), name: None })
+        let source = project_path.map_or_else(
+            || self.source.clone(),
+            |path| Source::Project { path: Some(path), name: None },
+        );
+        Self { source, locked: self.locked }
     }
 
     /// The project whose saved connections apply.
@@ -179,12 +212,28 @@ impl Binding {
     /// # Errors
     /// `CONFIG_ERROR` when the current directory cannot be determined.
     pub fn project_path(&self) -> Result<String> {
-        match self {
-            Self::Project { path: Some(path), .. } => Ok(path.clone()),
-            Self::Project { path: None, .. } | Self::DsnEnv(_) => {
+        match &self.source {
+            Source::Project { path: Some(path), .. } => Ok(path.clone()),
+            Source::Project { path: None, .. } | Source::DsnEnv(_) => {
                 config::get_current_project_path()
             }
         }
+    }
+
+    /// Whether the bound connection is to database "*", which leaves choosing one to each call.
+    ///
+    /// # Errors
+    /// The structured error of a connection that cannot be found. No password is resolved.
+    pub fn leaves_database_open(&self) -> Result<bool> {
+        let database = match &self.source {
+            Source::DsnEnv(_) => self.fallback()?.database,
+            Source::Project { name, .. } => {
+                config::find_connection_in_project(&self.project_path()?, name.as_deref())?
+                    .config
+                    .database
+            }
+        };
+        Ok(database.as_deref() == Some("*"))
     }
 
     /// Resolve the saved connection called `name` in this project.
@@ -196,15 +245,17 @@ impl Binding {
     }
 
     fn fallback(&self) -> Result<ConnectionConfig> {
-        match self {
-            Self::DsnEnv(var) => parse_dsn(&config::read_env(var)?).map_err(|error| match error {
-                PlenumError::InvalidInput(detail) => {
-                    PlenumError::invalid_input(format!("{detail} (from --dsn-env {var})"))
-                }
-                other => other,
-            }),
-            Self::Project { name: Some(name), .. } => self.named(name),
-            Self::Project { path, name: None } => {
+        match &self.source {
+            Source::DsnEnv(var) => {
+                parse_dsn(&config::read_env(var)?).map_err(|error| match error {
+                    PlenumError::InvalidInput(detail) => {
+                        PlenumError::invalid_input(format!("{detail} (from --dsn-env {var})"))
+                    }
+                    other => other,
+                })
+            }
+            Source::Project { name: Some(name), .. } => self.named(name),
+            Source::Project { path, name: None } => {
                 config::resolve_connection_in_project(&self.project_path()?, None).map_err(
                     |error| match error {
                         PlenumError::ConfigError(detail) if path.is_none() => {
@@ -220,6 +271,12 @@ impl Binding {
                 )
             }
         }
+    }
+}
+
+impl From<Source> for Binding {
+    fn from(source: Source) -> Self {
+        Self { source, locked: false }
     }
 }
 
@@ -388,9 +445,10 @@ impl ExplicitConnection {
             database: None,
             file: None,
             tls: fields.tls,
+            isolated: false,
         };
         match engine {
-            DatabaseType::Postgres | DatabaseType::MySQL => {
+            DatabaseType::Postgres | DatabaseType::MySQL | DatabaseType::ClickHouse => {
                 config.host = Some(fields.host.ok_or_else(|| missing("host"))?);
                 config.port = Some(fields.port.ok_or_else(|| missing("port"))?);
                 config.user = Some(fields.user.ok_or_else(|| missing("user"))?);
@@ -482,7 +540,17 @@ impl ConnectionSource {
 
     fn resolve(self, binding: &Binding) -> Result<ConnectionConfig> {
         match self {
-            Self::Dsn { dsn, tls } => Ok(ConnectionConfig { tls, ..parse_dsn(&dsn)? }),
+            Self::Dsn { dsn, tls } => {
+                let mut config = parse_dsn(&dsn)?;
+                let modes = config.tls.as_ref().zip(tls.as_ref());
+                if modes.is_some_and(|(in_dsn, given)| in_dsn.sslmode != given.sslmode) {
+                    return Err(PlenumError::invalid_input(
+                        "'ssl_mode' contradicts the sslmode in the DSN",
+                    ));
+                }
+                config.tls = tls.or(config.tls);
+                Ok(config)
+            }
             Self::Named { name, overrides } => overrides.apply(binding.named(&name)?),
             Self::Explicit(connection) => connection.resolve(),
             Self::Bound { overrides } => overrides.apply(binding.fallback()?),
@@ -545,16 +613,29 @@ mod tests {
     fn binding_allows_project_path_and_name_together() {
         let binding = Binding::new(Some("/p".to_string()), Some("prod".to_string()), None).unwrap();
         let expected =
-            Binding::Project { path: Some("/p".to_string()), name: Some("prod".to_string()) };
-        assert_eq!(binding, expected);
+            Source::Project { path: Some("/p".to_string()), name: Some("prod".to_string()) };
+        assert_eq!(binding, expected.into());
+    }
+
+    /// The engine learns of the lock from the resolved connection, whichever way it was chosen.
+    #[test]
+    fn a_locked_binding_isolates_every_connection() {
+        let bound = dsn_env("PLENUM_TEST_DSN_ENV_NOT_READ");
+        let locked = bound.clone().lock().unwrap();
+        for (binding, isolated) in
+            [(&bound, false), (&locked, true), (&locked.in_project(Some("/q".to_string())), true)]
+        {
+            let config = selection(json!({ "dsn": "duckdb:/x" })).resolve(binding).unwrap();
+            assert_eq!(config.isolated, isolated);
+        }
     }
 
     #[test]
     fn a_call_that_names_its_project_does_not_inherit_the_bound_name() {
         let bound = Binding::new(Some("/p".to_string()), Some("prod".to_string()), None).unwrap();
         assert_eq!(bound.in_project(None), bound);
-        let expected = Binding::Project { path: Some("/q".to_string()), name: None };
-        assert_eq!(bound.in_project(Some("/q".to_string())), expected);
+        let expected = Source::Project { path: Some("/q".to_string()), name: None };
+        assert_eq!(bound.in_project(Some("/q".to_string())), expected.into());
     }
 
     #[test]
@@ -605,6 +686,20 @@ mod tests {
         let call = selection(json!({ "dsn": "mysql://u:p@h/d", "ssl_mode": "require" }));
         let config = call.resolve(&Binding::default()).unwrap();
         assert_eq!(config.tls.unwrap().sslmode, SslMode::Require);
+    }
+
+    #[test]
+    fn tls_fields_add_to_the_sslmode_of_a_dsn_but_do_not_contradict_it() {
+        let resolve = |fields: Value| {
+            let mut call = json!({ "dsn": "postgres://u:p@h/d?sslmode=verify-ca" });
+            call.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            selection(call).resolve(&Binding::default())
+        };
+        assert_eq!(resolve(json!({})).unwrap().tls.unwrap().sslmode, SslMode::VerifyCa);
+        let tls = resolve(json!({ "ssl_mode": "verify-ca", "ssl_ca": "ca.pem" })).unwrap().tls;
+        assert_eq!(tls.unwrap().ca_cert, Some(PathBuf::from("ca.pem")));
+        let error = resolve(json!({ "ssl_mode": "disable" })).unwrap_err();
+        assert_eq!(error.error_code(), "INVALID_INPUT");
     }
 
     #[test]

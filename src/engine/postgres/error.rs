@@ -43,9 +43,10 @@ pub(super) fn execute_error(e: &Error, types: &[Type]) -> PlenumError {
     }
 }
 
-/// The position in a server context such as `unnamed portal parameter $2 = '...'`.
+/// The position in a server context such as `portal "p0" parameter $2 = '...'`.
 pub(super) fn refused_parameter(context: &str) -> Option<usize> {
-    let (_, rest) = context.split_once("portal parameter $")?;
+    let (_, rest) = context.split_once("portal ")?;
+    let (_, rest) = rest.split_once("parameter $")?;
     rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 

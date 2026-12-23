@@ -1,5 +1,6 @@
 //! `MySQL` engine, also used for `MariaDB`.
 
+mod access;
 mod connect;
 mod error;
 mod explain;
@@ -64,6 +65,10 @@ impl DatabaseEngine for MySqlEngine {
         }
         let mut conn = connect::open(config).await?;
         let result = query::run(&mut conn, sql, params, caps).await;
+        if query::left_early(&result) {
+            connect::abandon(conn).await;
+            return result;
+        }
         connect::close(conn, result).await
     }
 }
@@ -89,6 +94,7 @@ async fn server_info(conn: &mut Conn) -> Result<ConnectionInfo> {
         connected_database: column::<Option<String>>(&row, 1, "current database")?
             .unwrap_or_else(|| "(no database selected)".to_string()),
         user: column(&row, 2, "user")?,
+        write_access: access::write_access(conn).await,
     })
 }
 

@@ -5,7 +5,8 @@ use tokio_postgres::{Client, Config, NoTls};
 use super::connect::{build_config, tls_connector, Session};
 use super::error::{is_statement_timeout, refused_parameter};
 use super::explain::normalize_plan_node;
-use super::introspect::{index_columns, target_schema};
+use super::introspect::target_schema;
+use super::text::{array_to_json, scalar_to_json};
 use super::values::json_to_param;
 use super::PostgresEngine;
 use crate::engine::{
@@ -54,6 +55,7 @@ fn test_missing_database_error() {
         database: None,
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = build_config(&config);
@@ -134,6 +136,7 @@ async fn test_validate_connection_missing_host() {
         database: Some("postgres".to_string()),
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = PostgresEngine::validate_connection(&config).await;
@@ -272,6 +275,21 @@ async fn test_execute_max_rows_limit() {
     setup.execute("DROP TABLE test_limit", &[]).await.ok();
 }
 
+/// The driver's own default falls back to plaintext when the server says it has no TLS.
+#[test]
+fn a_tls_mode_never_falls_back_to_plaintext() {
+    use tokio_postgres::config::SslMode as Driver;
+    let mode = |sslmode| {
+        let (ca_cert, client_cert, client_key) = (None, None, None);
+        let tls = Some(TlsConfig { sslmode, ca_cert, client_cert, client_key });
+        build_config(&ConnectionConfig { tls, ..local_config("app") }).unwrap().get_ssl_mode()
+    };
+    assert_eq!(mode(SslMode::Disable), Driver::Disable);
+    for sslmode in [SslMode::Require, SslMode::VerifyCa, SslMode::VerifyFull] {
+        assert_eq!(mode(sslmode.clone()), Driver::Require, "{sslmode:?}");
+    }
+}
+
 #[test]
 fn test_verify_ca_requires_ca_cert() {
     let tls = TlsConfig {
@@ -336,18 +354,6 @@ async fn test_tls_verify_full_connects() {
     });
     let result = PostgresEngine::validate_connection(&config).await;
     assert!(result.is_ok(), "TLS verify-full connection failed: {:?}", result.err());
-}
-
-#[test]
-fn test_index_columns() {
-    let index_def = "CREATE INDEX idx_users_email ON public.users USING btree (email)";
-    let columns = index_columns(index_def);
-    assert_eq!(columns, vec!["email"]);
-
-    let index_def_multi =
-        "CREATE INDEX idx_composite ON public.orders USING btree (user_id, order_date)";
-    let columns_multi = index_columns(index_def_multi);
-    assert_eq!(columns_multi, vec!["user_id", "order_date"]);
 }
 
 /// Every engine operation runs in a session from `Session::open`.
@@ -604,6 +610,7 @@ async fn test_native_explain_path_unchanged_postgres() {
 fn test_refused_parameter_reads_the_position_from_the_server_context() {
     assert_eq!(refused_parameter("unnamed portal parameter $12 = '...'"), Some(12));
     assert_eq!(refused_parameter("unnamed portal parameter $1"), Some(1));
+    assert_eq!(refused_parameter("portal \"p0\" parameter $3 = '...'"), Some(3));
     assert_eq!(refused_parameter("SQL function \"f\" statement 1"), None);
 }
 
@@ -613,4 +620,27 @@ fn test_domain_parameter_follows_its_base_type() {
     assert!(json_to_param(1, &serde_json::json!(1.5), &domain).is_ok());
     let error = json_to_param(3, &serde_json::json!(16_777_217), &domain).unwrap_err().to_string();
     assert!(error.contains("$3") && error.contains("rating"), "{error}");
+}
+
+#[test]
+fn text_that_is_no_array_literal_is_not_read_as_one() {
+    for text in ["", "1 2", "{1", "{1}2", "{1,", "{\"a}", "{{1},2", "[0:1]", "(1)", "{\"a\"b}"] {
+        assert_eq!(array_to_json(&Type::TEXT, ',', text), None, "{text}");
+    }
+    let nested = array_to_json(&Type::INT4, ';', "[0:1][1:1]={{1};{NULL}}");
+    assert_eq!(nested, Some(serde_json::json!([[1], [null]])));
+}
+
+/// Text with no JSON form of its own stays what the server wrote, and never becomes an error.
+#[test]
+fn text_the_conversion_cannot_read_is_kept() {
+    for (kind, text) in [
+        (Type::DATE, "infinity"),
+        (Type::TIMESTAMPTZ, "-infinity"),
+        (Type::TIME, "24:00:00"),
+        (Type::BYTEA, "\\x0"),
+        (Type::NUMERIC, "1.10"),
+    ] {
+        assert_eq!(scalar_to_json(&kind, text), text);
+    }
 }

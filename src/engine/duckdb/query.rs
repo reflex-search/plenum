@@ -3,7 +3,7 @@
 use duckdb::{params_from_iter, Connection, Statement};
 
 use super::values;
-use crate::engine::{Capabilities, QueryResult};
+use crate::engine::{Capabilities, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
 pub(super) fn run(
@@ -18,25 +18,22 @@ pub(super) fn run(
     let columns = cursor.as_ref().map(Statement::column_names).unwrap_or_default();
 
     let mut to_skip = caps.offset.unwrap_or(0);
-    let mut rows = Vec::new();
-    let mut rows_truncated = false;
+    let mut page = Page::new(caps);
     while let Some(row) = cursor.next().map_err(query_error("fetch row"))? {
         if to_skip > 0 {
             to_skip -= 1;
             continue;
         }
-        if caps.max_rows.is_some_and(|max| rows.len() >= max) {
-            rows_truncated = true;
-            break;
-        }
         let values = (0..columns.len()).map(|idx| {
             let value = row.get_ref(idx).map_err(query_error("read column"))?;
             values::to_json(&value.to_owned())
         });
-        rows.push(values.collect::<Result<Vec<_>>>()?);
+        if !page.push(values.collect::<Result<_>>()?) {
+            break;
+        }
     }
 
-    Ok(QueryResult { columns, rows, rows_truncated, ..QueryResult::default() })
+    Ok(page.into_result(columns))
 }
 
 pub(super) fn query_error(action: &str) -> impl FnOnce(duckdb::Error) -> PlenumError + '_ {

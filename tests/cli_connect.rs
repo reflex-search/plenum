@@ -354,6 +354,10 @@ fn connect_test_reachable_sqlite_returns_connection_info() {
         "connected_database present"
     );
     assert!(data.get("user").and_then(Value::as_str).is_some(), "user present");
+    assert_eq!(
+        data.get("write_access"),
+        Some(&serde_json::json!({ "can_write": true, "reasons": ["file is writable"] }))
+    );
 
     assert!(!dir.join(".plenum").join("config.json").exists(), "no config saved in test mode");
 

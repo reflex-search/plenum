@@ -6,6 +6,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoubleQuotes {
     Name,
+    /// A name too, but the server reads backslash escapes in quoted names, so one that has a
+    /// backslash is refused.
+    PlainName,
     BackslashText,
 }
 
@@ -18,6 +21,8 @@ pub enum Sigils {
     Postgres,
     /// `$name`, `:name`, `@name` and `#name` variables.
     Sqlite,
+    /// `$tag$...$tag$`.
+    ClickHouse,
 }
 
 /// Which comment forms exist beside `/* */`.
@@ -27,6 +32,8 @@ pub enum Comments {
     Standard,
     /// `#`, `--` before whitespace, and `/*!`, `/*M!`, `/*+`, which the server may run.
     MySql,
+    /// `--`, `//`, and `#` before a space or `!`. Any other `#` is an error.
+    ClickHouse,
 }
 
 /// The lexical rules of one engine under one server setting.
@@ -202,21 +209,25 @@ pub(super) fn next_token(bytes: &[u8], dialect: &Dialect) -> Result<(Kind, usize
     if first == b'\'' {
         return quoted(bytes, 0, dialect.backslash_text, Kind::Text);
     }
-    if first == b'"' {
-        return match dialect.double_quotes {
-            DoubleQuotes::Name => quoted(bytes, 0, false, Kind::QuotedName),
-            DoubleQuotes::BackslashText => quoted(bytes, 0, true, Kind::Text),
-        };
+    if first == b'"' && dialect.double_quotes == DoubleQuotes::BackslashText {
+        return quoted(bytes, 0, true, Kind::Text);
     }
-    if dialect.name_quotes.contains(&first) {
+    if first == b'"' || dialect.name_quotes.contains(&first) {
         if first != b'[' {
-            return quoted(bytes, 0, false, Kind::QuotedName);
+            let (kind, end) = quoted(bytes, 0, false, Kind::QuotedName)?;
+            let escaped = dialect.double_quotes == DoubleQuotes::PlainName
+                && bytes.iter().take(end).any(|&byte| byte == b'\\');
+            return if escaped { Err("quoted name with a backslash") } else { Ok((kind, end)) };
         }
         let close = bytes.iter().position(|&byte| byte == b']').ok_or(UNCLOSED)?;
         return Ok((Kind::QuotedName, close + 1));
     }
     if first.is_ascii_digit() || first == b'.' && second.is_ascii_digit() {
-        return number(bytes, dialect.digit_led_names);
+        let (kind, end) = number(bytes, dialect.digit_led_names)?;
+        if dialect.sigils == Sigils::ClickHouse && bytes.iter().take(end).any(|&b| b == b'$') {
+            return Err("dollar sign in a name that starts with a digit");
+        }
+        return Ok((kind, end));
     }
     if let Some(token) = sigil(bytes, dialect.sigils) {
         return token;
@@ -224,7 +235,8 @@ pub(super) fn next_token(bytes: &[u8], dialect: &Dialect) -> Result<(Kind, usize
     if starts_name(first) {
         return Ok((Kind::Word, skip(bytes, 0, continues_name)));
     }
-    if first.is_ascii_punctuation() && !matches!(first, b'\\' | b'`' | b'$') {
+    let lone_hash = first == b'#' && dialect.comments == Comments::ClickHouse;
+    if first.is_ascii_punctuation() && !matches!(first, b'\\' | b'`' | b'$') && !lone_hash {
         return Ok((Kind::Symbol, 1));
     }
     Err("character with no certain meaning here")
@@ -236,6 +248,9 @@ fn starts_line_comment(bytes: &[u8], comments: Comments) -> bool {
         Comments::Standard => dashes,
         Comments::MySql => {
             at(bytes, 0) == b'#' || dashes && matches!(at(bytes, 2), 0..=b' ' | 0x7f)
+        }
+        Comments::ClickHouse => {
+            dashes || matches!(bytes, [b'/', b'/', ..] | [b'#', b' ' | b'!', ..])
         }
     }
 }
@@ -326,6 +341,9 @@ fn sigil(bytes: &[u8], sigils: Sigils) -> Option<Result<(Kind, usize), &'static 
             Some(Err("name written with unicode escapes"))
         }
         (Sigils::Postgres, [b'$', ..]) => Some(dollar(bytes)),
+        (Sigils::ClickHouse, [b'$', ..]) => {
+            Some(dollar_quoted(bytes, |byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+        }
         (Sigils::Sqlite, [b'$' | b':' | b'@' | b'#', next, ..]) if continues_name(*next) => {
             let end = skip(bytes, 1, continues_name);
             let suffixed = matches!((at(bytes, end), at(bytes, end + 1)), (b'(', _) | (b':', b':'));
@@ -347,7 +365,11 @@ fn dollar(bytes: &[u8]) -> Result<(Kind, usize), &'static str> {
         }
         return Ok((Kind::Parameter, end));
     }
-    let tag_end = skip(bytes, 1, |byte| continues_name(byte) && byte != b'$');
+    dollar_quoted(bytes, |byte| continues_name(byte) && byte != b'$')
+}
+
+fn dollar_quoted(bytes: &[u8], in_tag: impl Fn(u8) -> bool) -> Result<(Kind, usize), &'static str> {
+    let tag_end = skip(bytes, 1, in_tag);
     if at(bytes, tag_end) != b'$' {
         return Err("dollar sign that starts neither a parameter nor quoted text");
     }

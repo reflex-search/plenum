@@ -1,5 +1,6 @@
 //! Verdicts of the read-only check, one file per engine.
 
+mod clickhouse;
 mod duckdb;
 mod mysql;
 mod postgres;
@@ -8,8 +9,13 @@ mod sqlite;
 use super::ReadOnlySql;
 use crate::engine::DatabaseType;
 
-const ENGINES: [DatabaseType; 4] =
-    [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite, DatabaseType::DuckDB];
+const ENGINES: [DatabaseType; 5] = [
+    DatabaseType::Postgres,
+    DatabaseType::MySQL,
+    DatabaseType::SQLite,
+    DatabaseType::DuckDB,
+    DatabaseType::ClickHouse,
+];
 
 fn assert_accepted(engine: DatabaseType, statements: &[&str]) {
     for sql in statements {
@@ -257,7 +263,7 @@ fn dots_and_digits_in_names_and_numbers_are_accepted() {
 
 #[test]
 fn a_savepoint_needs_a_name() {
-    for engine in ENGINES {
+    for engine in ENGINES.into_iter().filter(|engine| *engine != DatabaseType::ClickHouse) {
         assert_accepted(engine, &["SAVEPOINT a", "RELEASE SAVEPOINT a"]);
         assert_rejected(engine, &["SAVEPOINT 5", "SAVEPOINT (", "RELEASE SAVEPOINT 'a' 'b'"]);
     }
@@ -270,6 +276,7 @@ fn malformed_numbers_are_rejected_unless_the_engine_reads_them_as_names() {
         assert_rejected(engine, &numbers);
     }
     assert_accepted(DatabaseType::MySQL, &numbers);
+    assert_accepted(DatabaseType::ClickHouse, &numbers);
     for engine in ENGINES {
         assert_rejected(engine, &["SELECT 1._5 FROM t"]);
     }
@@ -293,6 +300,7 @@ fn explained_statement_is_the_text_after_the_explain_options() {
         (DatabaseType::MySQL, "EXPLAIN ANALYZE FORMAT = TREE SELECT 1", "SELECT 1"),
         (DatabaseType::SQLite, "EXPLAIN QUERY PLAN SELECT 1", "SELECT 1"),
         (DatabaseType::DuckDB, "EXPLAIN (FORMAT JSON) SELECT 1", "SELECT 1"),
+        (DatabaseType::ClickHouse, "EXPLAIN PLAN actions = 1, json=0 SELECT 1", "SELECT 1"),
     ] {
         let checked = ReadOnlySql::check(sql, engine).unwrap();
         assert_eq!(checked.explained_statement().as_deref(), Some(inner), "{sql}");
