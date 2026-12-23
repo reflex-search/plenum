@@ -23,7 +23,7 @@ pub struct IntrospectInput {
     #[serde(flatten)]
     pub selection: Selection,
 
-    /// Operation: list databases (postgres/mysql). Works with database "*".
+    /// Operation: list databases (postgres/mysql/clickhouse). Works with database "*".
     #[arg(long)]
     #[serde(default)]
     pub list_databases: bool,
@@ -64,11 +64,11 @@ pub struct IntrospectInput {
     #[arg(long, value_name = "PATH")]
     pub diff_against_project_path: Option<String>,
 
-    /// Connect to this database instead of the connection's own (postgres/mysql).
+    /// Connect to this database instead of the connection's own (postgres/mysql/clickhouse).
     #[arg(long)]
     pub target_database: Option<String>,
 
-    /// Limit the operation to this schema (postgres/mysql). Default: the current schema.
+    /// Limit the operation to this schema (postgres/mysql/clickhouse). Default: the current schema.
     #[arg(long)]
     pub schema: Option<String>,
 

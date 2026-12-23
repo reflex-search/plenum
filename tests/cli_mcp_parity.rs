@@ -763,7 +763,7 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
         assert_eq!(schema["type"], json!("object"));
         assert_eq!(
             schema["properties"]["engine"]["enum"],
-            json!(["postgres", "mysql", "sqlite", "duckdb"])
+            json!(["postgres", "mysql", "sqlite", "duckdb", "clickhouse"])
         );
         let required = if name == "query" { json!(["sql"]) } else { Value::Null };
         assert_eq!(schema["required"], required, "{name}");

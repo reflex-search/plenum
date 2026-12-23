@@ -5,7 +5,8 @@ use crate::capability::ReadOnlySql;
     feature = "sqlite",
     feature = "postgres",
     feature = "mysql",
-    feature = "duckdb"
+    feature = "duckdb",
+    feature = "clickhouse"
 )))]
 use crate::error::PlenumError;
 use crate::error::Result;
@@ -25,6 +26,9 @@ pub mod mysql;
 
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
+
+#[cfg(feature = "clickhouse")]
+pub mod clickhouse;
 
 pub use connection::{ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig};
 pub use query::{
@@ -64,7 +68,13 @@ pub trait DatabaseEngine {
     ) -> impl std::future::Future<Output = Result<QueryResult>> + Send;
 }
 
-#[cfg(not(all(feature = "sqlite", feature = "postgres", feature = "mysql", feature = "duckdb")))]
+#[cfg(not(all(
+    feature = "sqlite",
+    feature = "postgres",
+    feature = "mysql",
+    feature = "duckdb",
+    feature = "clickhouse"
+)))]
 fn engine_not_enabled(engine: DatabaseType) -> PlenumError {
     PlenumError::invalid_input(format!(
         "Engine '{engine}' is not enabled. Build with --features {engine}."
@@ -93,6 +103,10 @@ pub async fn validate_connection(config: &ConnectionConfig) -> Result<Connection
         DatabaseType::DuckDB => duckdb::DuckDbEngine::validate_connection(config).await,
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+        #[cfg(feature = "clickhouse")]
+        DatabaseType::ClickHouse => clickhouse::ClickHouseEngine::validate_connection(config).await,
+        #[cfg(not(feature = "clickhouse"))]
+        DatabaseType::ClickHouse => Err(engine_not_enabled(DatabaseType::ClickHouse)),
     }
 }
 
@@ -131,6 +145,12 @@ pub async fn introspect(
         }
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+        #[cfg(feature = "clickhouse")]
+        DatabaseType::ClickHouse => {
+            clickhouse::ClickHouseEngine::introspect(config, operation, database, schema).await
+        }
+        #[cfg(not(feature = "clickhouse"))]
+        DatabaseType::ClickHouse => Err(engine_not_enabled(DatabaseType::ClickHouse)),
     }
 }
 
@@ -163,6 +183,12 @@ pub async fn execute(
         DatabaseType::DuckDB => duckdb::DuckDbEngine::execute(config, sql, params, caps).await,
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
+        #[cfg(feature = "clickhouse")]
+        DatabaseType::ClickHouse => {
+            clickhouse::ClickHouseEngine::execute(config, sql, params, caps).await
+        }
+        #[cfg(not(feature = "clickhouse"))]
+        DatabaseType::ClickHouse => Err(engine_not_enabled(DatabaseType::ClickHouse)),
     }
 }
 
@@ -190,6 +216,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&DatabaseType::MySQL).unwrap(), r#""mysql""#);
         assert_eq!(serde_json::to_string(&DatabaseType::SQLite).unwrap(), r#""sqlite""#);
         assert_eq!(serde_json::to_string(&DatabaseType::DuckDB).unwrap(), r#""duckdb""#);
+        assert_eq!(serde_json::to_string(&DatabaseType::ClickHouse).unwrap(), r#""clickhouse""#);
     }
 
     #[test]
@@ -233,6 +260,17 @@ mod tests {
         assert_eq!(mysql_config.engine, DatabaseType::MySQL);
         assert_eq!(mysql_config.port, Some(3306));
         assert!(mysql_config.tls.is_none());
+
+        let clickhouse_config = ConnectionConfig::clickhouse(
+            "localhost".to_string(),
+            8123,
+            "user".to_string(),
+            "pass".to_string(),
+            "db".to_string(),
+        );
+        assert_eq!(clickhouse_config.engine, DatabaseType::ClickHouse);
+        assert_eq!(clickhouse_config.port, Some(8123));
+        assert!(clickhouse_config.tls.is_none());
 
         let sqlite_config = ConnectionConfig::sqlite(PathBuf::from("/tmp/test.db"));
         assert_eq!(sqlite_config.engine, DatabaseType::SQLite);

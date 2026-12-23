@@ -20,13 +20,17 @@ pub(super) fn parse_dsn(dsn: &str) -> Result<ConnectionConfig> {
     } else if let Some(rest) = dsn.strip_prefix("mysql://") {
         let (user, password, host, port, database) = network("MySQL", rest, 3306)?;
         Ok(ConnectionConfig::mysql(host, port, user, password, database))
+    } else if let Some(rest) = dsn.strip_prefix("clickhouse://") {
+        let (user, password, host, port, database) = network("ClickHouse", rest, 8123)?;
+        Ok(ConnectionConfig::clickhouse(host, port, user, password, database))
     } else if let Some(rest) = dsn.strip_prefix("sqlite:") {
         Ok(ConnectionConfig::sqlite(file_path("SQLite", rest)?))
     } else if let Some(rest) = dsn.strip_prefix("duckdb:") {
         Ok(ConnectionConfig::duckdb(file_path("DuckDB", rest)?))
     } else {
         Err(PlenumError::invalid_input(
-            "Unrecognized DSN scheme. Use postgres://, postgresql://, mysql://, sqlite:, or duckdb:",
+            "Unrecognized DSN scheme. Use postgres://, postgresql://, mysql://, clickhouse://, \
+             sqlite:, or duckdb:",
         ))
     }
 }
@@ -225,6 +229,25 @@ mod tests {
     fn mysql_missing_database_fails() {
         let err = parse_dsn("mysql://root:hunter2@localhost").unwrap_err();
         assert!(err.message().contains("Invalid MySQL DSN"));
+    }
+
+    #[test]
+    fn clickhouse_full_url_and_default_port() {
+        let cfg = parse_dsn("clickhouse://agent:hunter2@ch.example.com:18123/logs").unwrap();
+        assert_eq!(cfg.engine, DatabaseType::ClickHouse);
+        assert_eq!(cfg.host.as_deref(), Some("ch.example.com"));
+        assert_eq!(cfg.port, Some(18123));
+        assert_eq!(cfg.user.as_deref(), Some("agent"));
+        assert_eq!(cfg.password.as_deref(), Some("hunter2"));
+        assert_eq!(cfg.database.as_deref(), Some("logs"));
+        assert_eq!(parse_dsn("clickhouse://agent:hunter2@h/logs").unwrap().port, Some(8123));
+    }
+
+    #[test]
+    fn clickhouse_missing_database_fails() {
+        let err = parse_dsn("clickhouse://agent:hunter2@localhost").unwrap_err();
+        assert!(err.message().contains("Invalid ClickHouse DSN"));
+        assert!(!err.message().contains("hunter2"));
     }
 
     #[test]

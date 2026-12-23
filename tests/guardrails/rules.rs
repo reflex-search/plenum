@@ -17,7 +17,7 @@ pub const LAYERS: &[&[&str]] = &[
 ];
 
 /// Folders under `src/engine/`, one per database.
-const ENGINES: &[&str] = &["sqlite", "postgres", "mysql", "duckdb"];
+const ENGINES: &[&str] = &["sqlite", "postgres", "mysql", "duckdb", "clickhouse"];
 
 /// Who may opt out of a clippy ban with `#[expect]`: the module that owns the effect.
 const EFFECT_OWNERS: &[(&str, &[&str])] = &[

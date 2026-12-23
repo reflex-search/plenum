@@ -13,7 +13,7 @@ use crate::config::{self, KeychainEntry, StoredConnection};
 use crate::engine::{ConnectionConfig, DatabaseType, SslMode, TlsConfig};
 use crate::error::{PlenumError, Result};
 
-const ENGINES: &[&str] = &["postgres", "mysql", "sqlite", "duckdb"];
+const ENGINES: &[&str] = &["postgres", "mysql", "sqlite", "duckdb", "clickhouse"];
 const SSL_MODES: &[&str] = &["disable", "require", "verify-ca", "verify-full"];
 
 fn engine_schema(_: &mut SchemaGenerator) -> Schema {
@@ -34,20 +34,21 @@ pub struct ConnectionFields {
     #[schemars(schema_with = "engine_schema")]
     pub engine: Option<DatabaseType>,
 
-    /// Host (postgres/mysql).
+    /// Host (postgres/mysql/clickhouse).
     #[arg(long)]
     pub host: Option<String>,
 
-    /// Port (postgres/mysql), for example 5432 or 3306. There is no default.
+    /// Port (postgres/mysql/clickhouse), for example 5432, 3306, or the HTTP port 8123. There is no
+    /// default.
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Username (postgres/mysql).
+    /// Username (postgres/mysql/clickhouse).
     #[arg(long)]
     pub user: Option<String>,
 
-    /// Inline password (postgres/mysql). Prefer a reference (environment variable or keychain).
-    /// Always rejected by the MCP connect tool.
+    /// Inline password (postgres/mysql/clickhouse). Prefer a reference (environment variable or
+    /// keychain). Always rejected by the MCP connect tool.
     #[arg(long)]
     pub password: Option<String>,
 
@@ -69,7 +70,8 @@ pub struct ConnectionFields {
     #[arg(long)]
     pub keychain_account: Option<String>,
 
-    /// Database name (postgres/mysql). "*" connects without choosing one, for listing databases.
+    /// Database name (postgres/mysql/clickhouse). "*" connects without choosing one, for listing
+    /// databases.
     #[arg(long)]
     pub database: Option<String>,
 
@@ -77,7 +79,7 @@ pub struct ConnectionFields {
     #[arg(long)]
     pub file: Option<PathBuf>,
 
-    /// TLS mode (postgres/mysql).
+    /// TLS mode (postgres/mysql/clickhouse).
     #[arg(long, value_parser = choice::<SslMode>(SSL_MODES))]
     #[serde(default)]
     #[schemars(schema_with = "ssl_mode_schema")]
@@ -99,8 +101,8 @@ pub struct ConnectionFields {
 /// How introspect and query choose their connection.
 #[derive(Default, clap::Args, Deserialize, JsonSchema)]
 pub struct Selection {
-    /// One-off connection URL: postgres://, postgresql://, mysql://, sqlite: or duckdb:.
-    /// Cannot be combined with a connection name or other connection fields, except TLS.
+    /// One-off connection URL: postgres://, postgresql://, mysql://, clickhouse://, sqlite: or
+    /// duckdb:. Cannot be combined with a connection name or other connection fields, except TLS.
     #[arg(long)]
     pub dsn: Option<String>,
 
@@ -390,7 +392,7 @@ impl ExplicitConnection {
             tls: fields.tls,
         };
         match engine {
-            DatabaseType::Postgres | DatabaseType::MySQL => {
+            DatabaseType::Postgres | DatabaseType::MySQL | DatabaseType::ClickHouse => {
                 config.host = Some(fields.host.ok_or_else(|| missing("host"))?);
                 config.port = Some(fields.port.ok_or_else(|| missing("port"))?);
                 config.user = Some(fields.user.ok_or_else(|| missing("user"))?);

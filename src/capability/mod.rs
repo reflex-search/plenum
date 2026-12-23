@@ -4,6 +4,7 @@
 
 pub mod token;
 
+mod clickhouse;
 mod duckdb;
 mod mysql;
 mod postgres;
@@ -16,7 +17,8 @@ mod tests;
 
 use crate::engine::DatabaseType;
 use crate::error::{PlenumError, Result};
-use token::{lex, Dialect, Kind, Token};
+pub use clickhouse::Placeholder;
+use token::{lex, Dialect, Kind, LexError, Token};
 
 /// SQL that has passed the read-only check for one specific engine.
 ///
@@ -50,6 +52,7 @@ const fn rules(engine: DatabaseType) -> Rules {
         DatabaseType::MySQL => rules_of!(mysql),
         DatabaseType::SQLite => rules_of!(sqlite),
         DatabaseType::DuckDB => rules_of!(duckdb),
+        DatabaseType::ClickHouse => rules_of!(clickhouse),
     }
 }
 
@@ -57,6 +60,15 @@ const fn rules(engine: DatabaseType) -> Rules {
 #[must_use]
 pub const fn dialects(engine: DatabaseType) -> &'static [Dialect] {
     rules(engine).dialects
+}
+
+fn significant_tokens<'a>(
+    sql: &'a str,
+    dialect: &Dialect,
+) -> std::result::Result<Vec<Token<'a>>, LexError> {
+    let mut tokens = lex(sql, dialect)?;
+    tokens.retain(|token| !matches!(token.kind, Kind::Space | Kind::Comment));
+    Ok(tokens)
 }
 
 impl ReadOnlySql {
@@ -78,9 +90,8 @@ impl ReadOnlySql {
         let rules = rules(engine);
         let mut explained_from = None;
         for dialect in rules.dialects {
-            let mut statement = lex(sql, dialect)
+            let mut statement = significant_tokens(sql, dialect)
                 .map_err(|error| refuse(&format!(" ({} at byte {})", error.reason, error.at)))?;
-            statement.retain(|token| !matches!(token.kind, Kind::Space | Kind::Comment));
             while statement.last().is_some_and(|token| token.is_symbol(";")) {
                 statement.pop();
             }
@@ -114,5 +125,17 @@ impl ReadOnlySql {
     #[must_use]
     pub fn explained_statement(&self) -> Option<String> {
         self.sql.get(self.explained_from?..).map(str::to_string)
+    }
+    /// The distinct `{name:Type}` placeholders of a `ClickHouse` statement, in the order in which
+    /// they first appear.
+    #[must_use]
+    pub fn clickhouse_placeholders(&self) -> Vec<Placeholder> {
+        clickhouse::placeholders(&self.sql)
+    }
+
+    /// Whether a `ClickHouse` statement asks for a `WITH TOTALS` row.
+    #[must_use]
+    pub fn asks_for_clickhouse_totals(&self) -> bool {
+        clickhouse::asks_for_totals(&self.sql)
     }
 }

@@ -59,6 +59,8 @@ pub enum DatabaseType {
     SQLite,
     /// `DuckDB` database
     DuckDB,
+    /// `ClickHouse` database, over its HTTP interface
+    ClickHouse,
 }
 
 impl DatabaseType {
@@ -70,6 +72,7 @@ impl DatabaseType {
             Self::MySQL => "mysql",
             Self::SQLite => "sqlite",
             Self::DuckDB => "duckdb",
+            Self::ClickHouse => "clickhouse",
         }
     }
 }
@@ -88,23 +91,23 @@ pub struct ConnectionConfig {
     /// Database engine type
     pub engine: DatabaseType,
 
-    /// Hostname (for postgres/mysql)
+    /// Hostname (for postgres/mysql/clickhouse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
 
-    /// Port number (for postgres/mysql)
+    /// Port number (for postgres/mysql/clickhouse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 
-    /// Username (for postgres/mysql)
+    /// Username (for postgres/mysql/clickhouse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
 
-    /// Password (for postgres/mysql)
+    /// Password (for postgres/mysql/clickhouse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
 
-    /// Database name (for postgres/mysql)
+    /// Database name (for postgres/mysql/clickhouse)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
 
@@ -112,7 +115,7 @@ pub struct ConnectionConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
 
-    /// TLS/SSL configuration (postgres and mysql only; ignored by sqlite)
+    /// TLS/SSL configuration (postgres, mysql and clickhouse only; ignored by sqlite and duckdb)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
 }
@@ -166,6 +169,27 @@ impl ConnectionConfig {
     ) -> Self {
         Self {
             engine: DatabaseType::MySQL,
+            host: Some(host),
+            port: Some(port),
+            user: Some(user),
+            password: Some(password),
+            database: Some(database),
+            file: None,
+            tls: None,
+        }
+    }
+
+    /// Create a new `ClickHouse` connection config
+    #[must_use]
+    pub fn clickhouse(
+        host: String,
+        port: u16,
+        user: String,
+        password: String,
+        database: String,
+    ) -> Self {
+        Self {
+            engine: DatabaseType::ClickHouse,
             host: Some(host),
             port: Some(port),
             user: Some(user),

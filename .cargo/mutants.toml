@@ -10,7 +10,7 @@ exclude_re = [
 ]
 
 # None of those modules need DuckDB, whose bundled C++ build is slow.
-additional_cargo_args = ["--no-default-features", "--features", "sqlite,mysql,postgres"]
+additional_cargo_args = ["--no-default-features", "--features", "sqlite,mysql,postgres,clickhouse"]
 
 # cargo-mutants marks each change with a comment. The repository rules ban comments, so they would
 # "catch" every mutant and hide the ones no behaviour test notices.

@@ -34,3 +34,4 @@ prove!(mysql_ansi_quotes, MySQL, 1);
 prove!(mysql_no_backslash_escapes, MySQL, 2);
 prove!(sqlite, SQLite, 0);
 prove!(duckdb, DuckDB, 0);
+prove!(clickhouse, ClickHouse, 0);

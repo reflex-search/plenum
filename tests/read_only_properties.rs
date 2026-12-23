@@ -23,8 +23,13 @@ use rusqlite::types::Value;
 use rusqlite::{Batch, Connection};
 use std::cell::Cell;
 
-const ENGINES: [DatabaseType; 4] =
-    [DatabaseType::Postgres, DatabaseType::MySQL, DatabaseType::SQLite, DatabaseType::DuckDB];
+const ENGINES: [DatabaseType; 5] = [
+    DatabaseType::Postgres,
+    DatabaseType::MySQL,
+    DatabaseType::SQLite,
+    DatabaseType::DuckDB,
+    DatabaseType::ClickHouse,
+];
 
 fn config(cases: u32) -> ProptestConfig {
     ProptestConfig {
@@ -43,7 +48,7 @@ fn accepts(sql: &str, engine: DatabaseType) -> bool {
 fn tricky_text() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
         8 => prop::sample::select(vec![
-            "'", "''", "\"", "`", "[", "]", "\\", "\\'", "$", "$$", "$a$", "$1", "#", "--", "-- ",
+            "'", "''", "\"", "`", "[", "]", "\\", "\\'", "$", "$$", "$a$", "$1", "#", "# ", "#!", "//", "--", "-- ",
             "\n", "\r", "\r\n", "\t", "/*", "*/", "/*!", "/*+", "/*M!", "E'", "e'", "N'", "x'", "U&\"",
             "U&'", ";", "(", ")", ",", ".", "1.", "1e5", "0x1F", "1_0", ":", "::", "@", "@@", "?",
             "SELECT ", "INTO", " INTO ", "DELETE", "é", "\u{a0}", "\u{feff}", "\0", "\u{1}", " ",
@@ -111,6 +116,11 @@ const WRITES: &[(DatabaseType, &[&str])] = &[
     (DatabaseType::SQLite, &["SELECT", "*", "FROM", "pragma_user_version", "(", "1", ")"]),
     (DatabaseType::DuckDB, &["WITH", "x", "AS", "(", "SELECT", "1", ")", "DELETE", "FROM", "t"]),
     (DatabaseType::DuckDB, &["SELECT", "nextval", "(", "'s'", ")"]),
+    (DatabaseType::ClickHouse, &["SELECT", "1", "INTO", "OUTFILE", "'/tmp/x'"]),
+    (DatabaseType::ClickHouse, &["SELECT", "$$'$$", "INTO", "OUTFILE", "'/tmp/x'"]),
+    (DatabaseType::ClickHouse, &["SELECT", "*", "FROM", "`url`", "(", "'http://h/x'", ")"]),
+    (DatabaseType::ClickHouse, &["SELECT", "sleep", "(", "3", ")"]),
+    (DatabaseType::ClickHouse, &["SELECT", "1", ";", "DROP", "TABLE", "t"]),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

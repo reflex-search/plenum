@@ -40,9 +40,10 @@ pub struct QueryInput {
     #[schemars(skip)]
     pub sql_file: Option<PathBuf>,
 
-    /// Values bound to the statement's placeholders in order: $1, $2 for postgres, ? for the other
-    /// engines. On the command line repeat `--param`; each value is read as JSON (5, true, null,
-    /// "text") and otherwise as text.
+    /// Values bound to the statement's placeholders in order: $1, $2 for postgres, {name:Type} for
+    /// clickhouse (one value per distinct name, by first appearance), ? for the other engines. On
+    /// the command line repeat `--param`; each value is read as JSON (5, true, null, "text") and
+    /// otherwise as text.
     #[arg(long = "param", value_name = "PARAM", value_parser = |raw: &str| Ok::<_, Infallible>(parse_param(raw)))]
     #[serde(default)]
     pub params: Vec<Value>,
@@ -64,7 +65,7 @@ pub struct QueryInput {
     #[arg(long)]
     pub timeout_ms: Option<u64>,
 
-    /// Connect to this database instead of the connection's own (postgres/mysql).
+    /// Connect to this database instead of the connection's own (postgres/mysql/clickhouse).
     #[arg(long)]
     pub target_database: Option<String>,
 
