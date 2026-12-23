@@ -150,7 +150,8 @@ pub(super) const SERVER_VERSION_NUMBER: &str = "SELECT current_setting('server_v
 
 /// Every right to write that the login role can use, itself or through `SET ROLE`. The first
 /// column is 0 for a right beyond single objects, 1 for one object, 2 for a function that may or
-/// may not write. `reads` names the rights that only read. Large objects are not told apart.
+/// may not write. `reads` names the rights that only read. Oid 10 is the role that owns the system
+/// catalogs. A function counts when its author closed it to `PUBLIC` or when it runs as its owner.
 /// Rights every role has are left out: temporary tables, new large objects, `pg_settings`.
 pub(super) fn write_rights(server_version: i32) -> String {
     let settable = if server_version >= 160_000 { "SET" } else { "MEMBER" };
@@ -188,12 +189,16 @@ pub(super) fn write_rights(server_version: i32) -> String {
         FROM pg_catalog.pg_attribute a
         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE NOT a.attisdropped
         UNION ALL
         SELECT nspacl, nspowner, '{{USAGE}}', 'schema ' || quote_ident(nspname)
         FROM pg_catalog.pg_namespace
         UNION ALL
         SELECT datacl, datdba, '{{CONNECT,TEMPORARY}}', 'database ' || quote_ident(datname)
         FROM pg_catalog.pg_database
+        UNION ALL
+        SELECT spcacl, spcowner, '{{}}', 'tablespace ' || quote_ident(spcname)
+        FROM pg_catalog.pg_tablespace
         UNION ALL
         SELECT srvacl, srvowner, '{{}}', 'foreign server ' || quote_ident(srvname)
         FROM pg_catalog.pg_foreign_server
@@ -204,6 +209,33 @@ pub(super) fn write_rights(server_version: i32) -> String {
         SELECT lomacl, lomowner, '{{SELECT}}', 'large objects'
         FROM pg_catalog.pg_largeobject_metadata
         {parameters}
+    ), owned (classid, objid, owner) AS (
+        SELECT 'pg_catalog.pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+        WHERE relkind NOT IN ('i', 'I', 't', 'c')
+        UNION ALL
+        SELECT 'pg_catalog.pg_type'::regclass, t.oid, t.typowner FROM pg_catalog.pg_type t
+        LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+        WHERE coalesce(c.relkind, 'c') = 'c'
+          AND NOT EXISTS (SELECT FROM pg_catalog.pg_type e WHERE e.typarray = t.oid)
+        UNION ALL SELECT 'pg_catalog.pg_proc'::regclass, oid, proowner FROM pg_catalog.pg_proc
+        UNION ALL SELECT 'pg_catalog.pg_operator'::regclass, oid, oprowner FROM pg_catalog.pg_operator
+        UNION ALL SELECT 'pg_catalog.pg_opclass'::regclass, oid, opcowner FROM pg_catalog.pg_opclass
+        UNION ALL SELECT 'pg_catalog.pg_opfamily'::regclass, oid, opfowner FROM pg_catalog.pg_opfamily
+        UNION ALL SELECT 'pg_catalog.pg_collation'::regclass, oid, collowner FROM pg_catalog.pg_collation
+        UNION ALL SELECT 'pg_catalog.pg_conversion'::regclass, oid, conowner FROM pg_catalog.pg_conversion
+        UNION ALL SELECT 'pg_catalog.pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+        UNION ALL SELECT 'pg_catalog.pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+        UNION ALL SELECT 'pg_catalog.pg_database'::regclass, oid, datdba FROM pg_catalog.pg_database
+        UNION ALL SELECT 'pg_catalog.pg_tablespace'::regclass, oid, spcowner FROM pg_catalog.pg_tablespace
+        UNION ALL SELECT 'pg_catalog.pg_extension'::regclass, oid, extowner FROM pg_catalog.pg_extension
+        UNION ALL SELECT 'pg_catalog.pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+        UNION ALL SELECT 'pg_catalog.pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+        UNION ALL SELECT 'pg_catalog.pg_event_trigger'::regclass, oid, evtowner FROM pg_catalog.pg_event_trigger
+        UNION ALL SELECT 'pg_catalog.pg_publication'::regclass, oid, pubowner FROM pg_catalog.pg_publication
+        UNION ALL SELECT 'pg_catalog.pg_subscription'::regclass, oid, subowner FROM pg_catalog.pg_subscription
+        UNION ALL SELECT 'pg_catalog.pg_statistic_ext'::regclass, oid, stxowner FROM pg_catalog.pg_statistic_ext
+        UNION ALL SELECT 'pg_catalog.pg_ts_config'::regclass, oid, cfgowner FROM pg_catalog.pg_ts_config
+        UNION ALL SELECT 'pg_catalog.pg_ts_dict'::regclass, oid, dictowner FROM pg_catalog.pg_ts_dict
     )
     SELECT 0, attribute || via
     FROM acting,
@@ -226,17 +258,19 @@ pub(super) fn write_rights(server_version: i32) -> String {
     JOIN pg_catalog.pg_roles r ON r.oid = m.roleid
     WHERE m.admin_option
     UNION
-    SELECT 1, 'owner of ' || coalesce(o.type || ' ' || o.identity, 'large objects')
-    FROM pg_catalog.pg_shdepend d
-    JOIN held h ON h.oid = d.refobjid
-    LEFT JOIN LATERAL pg_identify_object(d.classid, d.objid, d.objsubid) o
-      ON d.classid <> 'pg_catalog.pg_largeobject'::regclass
-    WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass AND d.deptype = 'o'
-      AND (d.dbid = 0 OR d.dbid = (
-          SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database()))
-      AND d.classid NOT IN ('pg_catalog.pg_default_acl'::regclass,
-                            'pg_catalog.pg_user_mapping'::regclass)
-      AND coalesce(o.schema, '') NOT LIKE 'pg\\_temp%'
+    SELECT 0, 'rights of role ' || quote_ident(rolname) || ', which owns the system catalogs'
+    FROM held
+    WHERE oid = 10
+    UNION
+    SELECT 1, 'owner of ' || i.type || ' ' || i.identity
+    FROM owned o
+    JOIN held h ON h.oid = o.owner AND h.oid <> 10
+    CROSS JOIN LATERAL pg_identify_object(o.classid, o.objid, 0) i
+    WHERE coalesce(i.schema, '') NOT LIKE 'pg\\_temp%'
+    UNION
+    SELECT 1, 'owner of large objects'
+    FROM pg_catalog.pg_largeobject_metadata l
+    JOIN held h ON h.oid = l.lomowner AND h.oid <> 10
     UNION
     SELECT 1, CASE WHEN x.privilege_type = ANY (g.reads) THEN 'GRANT OPTION for ' ELSE '' END
               || x.privilege_type || ' on ' || g.object
@@ -249,21 +283,30 @@ pub(super) fn write_rights(server_version: i32) -> String {
     SELECT 1, 'lo_compat_privileges opens all large objects'
     WHERE current_setting('lo_compat_privileges')::bool AND EXISTS (SELECT FROM held)
     UNION
-    SELECT 2, 'EXECUTE on ' || CASE WHEN p.prosecdef THEN 'SECURITY DEFINER ' ELSE '' END
-              || o.type || ' ' || o.identity
+    SELECT CASE WHEN p.oid < 16384 THEN 1 ELSE 2 END,
+           'EXECUTE on ' || CASE WHEN p.prosecdef THEN 'SECURITY DEFINER ' ELSE '' END
+           || o.type || ' ' || o.identity
     FROM pg_catalog.pg_proc p
+    LEFT JOIN pg_catalog.pg_init_privs closed
+      ON closed.classoid = 'pg_catalog.pg_proc'::regclass AND closed.objoid = p.oid
+     AND NOT EXISTS (SELECT FROM aclexplode(closed.initprivs) x WHERE x.grantee = 0)
     CROSS JOIN LATERAL pg_identify_object('pg_catalog.pg_proc'::regclass, p.oid, 0) o
-    WHERE EXISTS (SELECT FROM held)
+    WHERE (p.prosecdef OR closed.objoid IS NOT NULL)
       AND p.proowner NOT IN (SELECT oid FROM held)
       AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
-      AND (p.prosecdef OR (p.pronamespace = 'pg_catalog'::regnamespace AND EXISTS (
-          SELECT FROM aclexplode(p.proacl) x
-          JOIN held h ON h.oid = x.grantee
-          WHERE x.grantee >= 16384)))
       AND EXISTS (
-          SELECT FROM acting a
-          WHERE has_function_privilege(a.oid, p.oid, 'EXECUTE')
-            AND has_schema_privilege(a.oid, p.pronamespace, 'USAGE'))"
+          SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) x
+          JOIN held h ON h.oid = x.grantee
+          WHERE p.prosecdef OR NOT EXISTS (
+              SELECT FROM aclexplode(closed.initprivs) y WHERE y.grantee = x.grantee))
+      AND NOT (p.oid < 16384 AND (p.proname LIKE 'pg\\_ls\\_%' OR p.proname IN (
+          'pg_config', 'pg_current_logfile', 'pg_get_aios', 'pg_get_backend_memory_contexts',
+          'pg_get_shmem_allocations', 'pg_get_shmem_allocations_numa', 'pg_hba_file_rules',
+          'pg_ident_file_mappings', 'pg_read_binary_file', 'pg_read_file',
+          'pg_replication_origin_oid', 'pg_replication_origin_progress',
+          'pg_replication_origin_session_is_setup', 'pg_replication_origin_session_progress',
+          'pg_show_all_file_settings', 'pg_show_replication_origin_status', 'pg_stat_file',
+          'pg_stat_have_stats')))"
     )
 }
 

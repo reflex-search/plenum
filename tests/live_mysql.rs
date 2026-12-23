@@ -1656,6 +1656,9 @@ fn connect_reports_rights_to_write(dsn_var: &str, tag: &str) {
     }
 
     let mut root = connect("root", "plenum_root");
+    let wrong = differences_from_the_server(dsn_var, &home, &runtime, &mut root);
+    assert!(wrong.is_empty(), "{} wrong reports:\n{}", wrong.len(), wrong.join("\n"));
+
     let mut set_mandatory = |roles: &str| {
         let sql = format!("SET GLOBAL mandatory_roles = '{roles}'");
         runtime.block_on(root.query_drop(sql)).expect("set mandatory roles");
@@ -1791,3 +1794,113 @@ mysql_matrix!(
     mysql84_query_left_early_ends_on_the_server,
     query_left_early_ends_on_the_server
 );
+
+/// Every way a login can come to hold a right, crossed with rights of every kind: where the report
+/// disagrees with what the server lets the login do. The anonymous user holds rights that every
+/// login has, so this must not run beside another test of the report. What another account was
+/// granted may stay unknown even when it only reads.
+#[cfg(feature = "mysql")]
+fn differences_from_the_server(
+    dsn_var: &str,
+    home: &Path,
+    runtime: &tokio::runtime::Runtime,
+    root: &mut mysql_async::Conn,
+) -> Vec<String> {
+    use mysql_async::prelude::Queryable;
+
+    /// Who receives the right, how the login is tied to it, the roles it has to activate.
+    const PATHS: &[(&str, &str, &str)] = &[
+        ("<login>", "", "DEFAULT"),
+        ("matrix_a", "GRANT matrix_a TO <login>; SET DEFAULT ROLE matrix_a TO <login>", "DEFAULT"),
+        ("matrix_a", "GRANT matrix_a TO <login>", "ALL"),
+        ("matrix_b", "GRANT matrix_b TO matrix_a; GRANT matrix_a TO <login>", "ALL"),
+        ("matrix_b", "GRANT matrix_a TO <login>", "ALL"),
+        ("matrix@'%'", "", "DEFAULT"),
+        ("matrix@'%'", "GRANT matrix_a TO <login>; SET DEFAULT ROLE matrix_a TO <login>", "NONE"),
+        ("''@'%'", "", "DEFAULT"),
+    ];
+    /// The right given to `<to>` and a statement that needs it.
+    const RIGHTS: &[(&str, &str)] = &[
+        ("GRANT SELECT ON access_matrix.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT INSERT ON access_matrix.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT INSERT ON access_matrix.t TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        (
+            "GRANT INSERT (id) ON access_matrix.t TO <to>",
+            "INSERT INTO access_matrix.t (id) VALUES (1)",
+        ),
+        ("GRANT SELECT, UPDATE ON access_matrix.t TO <to>", "UPDATE access_matrix.t SET id = 1"),
+        ("GRANT ALL ON access_matrix.* TO <to>", "DROP TABLE access_matrix.gone"),
+        ("GRANT ALL ON `access\\_matrix\\_%`.* TO <to>", "CREATE TABLE access_matrix_2.t (id INT)"),
+        ("GRANT CREATE ON access_matrix.* TO <to>", "CREATE TABLE access_matrix.new (id INT)"),
+        ("GRANT DELETE ON access_matrix.t TO <to>", "DELETE FROM access_matrix.t"),
+        ("GRANT EXECUTE ON FUNCTION access_matrix.f TO <to>", "SELECT access_matrix.f()"),
+        ("GRANT INSERT ON *.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT CREATE USER ON *.* TO <to>", "CREATE USER matrix_new"),
+        ("GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO <to>", "SET GLOBAL max_connections = 151"),
+    ];
+    const RESET: &str = "DROP DATABASE IF EXISTS access_matrix;
+        DROP DATABASE IF EXISTS access_matrix_2;
+        DROP USER IF EXISTS matrix_new, matrix@'%', ''@'%', <login>;
+        DROP ROLE IF EXISTS matrix_a, matrix_b";
+
+    let DsnParts { password, host, port, .. } = parse_dsn(&require_dsn(dsn_var));
+    let mut administer = |sql: &str| {
+        for sql in sql.split(';') {
+            runtime.block_on(root.query_drop(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    };
+    let from = runtime
+        .block_on(async {
+            let dsn = format!("mysql://access_reader:{password}@{host}:{port}");
+            let mut reader = mysql_async::Conn::from_url(dsn).await?;
+            reader.query_first::<String, _>("SELECT SUBSTRING_INDEX(USER(), '@', -1)").await
+        })
+        .expect("ask for the client's host")
+        .expect("one row");
+    let login = format!("matrix@'{from}'");
+    let (mut wrong, mut allowed) = (Vec::new(), 0);
+    for (to, tie, active) in PATHS {
+        for (grant, needs_it) in RIGHTS {
+            administer(&RESET.replace("<login>", &login));
+            administer(&format!(
+                "CREATE DATABASE access_matrix; CREATE DATABASE access_matrix_2;
+                 CREATE TABLE access_matrix.t (id INT); CREATE TABLE access_matrix.gone (id INT);
+                 CREATE FUNCTION access_matrix.f() RETURNS INT DETERMINISTIC NO SQL RETURN 1;
+                 CREATE USER {login} IDENTIFIED BY '{password}', matrix@'%', ''@'%';
+                 CREATE ROLE matrix_a, matrix_b"
+            ));
+            administer(&grant.replace("<to>", to).replace("<login>", &login));
+            if !tie.is_empty() {
+                administer(&tie.replace("<login>", &login));
+            }
+            let report = {
+                let parts = DsnParts {
+                    user: "matrix".to_string(),
+                    database: "*".to_string(),
+                    ..parse_dsn(&require_dsn(dsn_var))
+                };
+                let (code, stdout) = run_plenum(home, &connect_test_args(&parts));
+                assert_eq!(code, 0, "connect --test failed, stdout={stdout}");
+                assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+            };
+            let attempt = runtime.block_on(async {
+                let dsn = format!("mysql://matrix:{password}@{host}:{port}");
+                let mut conn = mysql_async::Conn::from_url(dsn).await.expect("connect");
+                conn.query_drop(format!("SET ROLE {active}")).await.expect("activate the roles");
+                conn.query_drop(*needs_it).await
+            });
+            let can_write = attempt.is_ok();
+            let fits = match report["can_write"].as_bool() {
+                Some(reported) => reported == can_write,
+                None => can_write || to.contains("'%'"),
+            };
+            if !fits {
+                wrong.push(format!("{grant} to {to} ({tie}): {attempt:?}, reported {report}"));
+            }
+            allowed += usize::from(can_write);
+        }
+    }
+    administer(&RESET.replace("<login>", &login));
+    assert!(allowed > 40, "the server allowed only {allowed} of the attempts");
+    wrong
+}

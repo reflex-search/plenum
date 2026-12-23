@@ -23,17 +23,22 @@ GRANT UPDATE (name) ON customers TO access_column;
 CREATE ROLE access_superuser_member LOGIN PASSWORD 'plenum_pw';
 GRANT plenum TO access_superuser_member;
 
--- The schema is out of reach of every role but access_owner and access_definer.
+-- Cannot become the superuser, but owns what it owns.
+CREATE ROLE access_superuser_heir LOGIN PASSWORD 'plenum_pw';
+GRANT plenum TO access_superuser_heir WITH INHERIT TRUE, SET FALSE;
+
 CREATE ROLE access_owner LOGIN PASSWORD 'plenum_pw';
 CREATE SCHEMA write_access AUTHORIZATION access_owner;
 CREATE TABLE write_access.owned (id integer);
 ALTER TABLE write_access.owned OWNER TO access_owner;
 
--- Whether this function writes cannot be told from the catalogs.
+-- Whether this function writes cannot be told from the catalogs. PUBLIC must
+-- not run it, or the report on every other role would name it.
 CREATE FUNCTION write_access.run_as_superuser() RETURNS integer
 LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
 CREATE ROLE access_definer LOGIN PASSWORD 'plenum_pw';
-GRANT USAGE ON SCHEMA write_access TO access_definer;
+REVOKE EXECUTE ON FUNCTION write_access.run_as_superuser() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION write_access.run_as_superuser() TO access_definer;
 
 CREATE ROLE access_server LOGIN CREATEDB CREATEROLE REPLICATION PASSWORD 'plenum_pw';
 GRANT pg_monitor TO access_server;
@@ -45,8 +50,8 @@ GRANT USAGE ON SEQUENCE type_matrix_id_seq TO access_server;
 GRANT UPDATE ON LARGE OBJECT 4242 TO access_server;
 GRANT SELECT ON orders TO access_server WITH GRANT OPTION;
 
--- A hardened database: the catalog of owners is closed, so the report has to
+-- A hardened database: one of the catalogs is closed, so the report has to
 -- say that it does not know. Catalog privileges belong to one database.
 CREATE DATABASE access_closed;
 \connect access_closed
-REVOKE SELECT ON pg_catalog.pg_shdepend FROM PUBLIC;
+REVOKE SELECT ON pg_catalog.pg_foreign_server FROM PUBLIC;

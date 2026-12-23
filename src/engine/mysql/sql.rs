@@ -129,3 +129,32 @@ pub(super) const ADMINISTERED_ROLES: &str = "
 pub(super) fn grants_with_roles(roles: &str) -> String {
     format!("SHOW GRANTS FOR CURRENT_USER() USING {roles}")
 }
+
+pub(super) const DEACTIVATE_ROLES: &str = "SET ROLE NONE";
+
+/// Rights to write as the server applies them, whoever they were granted to. The catalogs tell no
+/// other right this way.
+pub(super) const EFFECTIVE_RIGHTS: &str = "
+    SELECT DISTINCT CONCAT(r.name, ' on ', c.table_schema, '.', c.table_name)
+    FROM information_schema.columns c
+    JOIN (SELECT 'INSERT' AS name UNION ALL SELECT 'UPDATE' UNION ALL SELECT 'REFERENCES') r
+      ON FIND_IN_SET(LOWER(r.name), LOWER(c.privileges)) > 0";
+
+/// Databases the user can see although no listed grant shows them.
+pub(super) const UNEXPLAINED_DATABASES: &str = "
+    SELECT s.schema_name
+    FROM information_schema.schemata s
+    WHERE s.schema_name NOT IN ('information_schema', 'performance_schema')
+      AND NOT EXISTS (
+          SELECT 1 FROM information_schema.user_privileges
+          WHERE privilege_type NOT IN ('USAGE', 'PROCESS', 'REPLICATION CLIENT',
+                                       'REPLICATION SLAVE', 'SHOW_ROUTINE'))
+      AND NOT EXISTS (
+          SELECT 1 FROM information_schema.schema_privileges p
+          WHERE s.schema_name LIKE p.table_schema)
+      AND NOT EXISTS (
+          SELECT 1 FROM information_schema.table_privileges p
+          WHERE s.schema_name = p.table_schema)
+      AND NOT EXISTS (
+          SELECT 1 FROM information_schema.column_privileges p
+          WHERE s.schema_name = p.table_schema)";
