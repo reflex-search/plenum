@@ -11,6 +11,14 @@ Nothing yet.
 
 ---
 
+## [3.0.1] - 2026-12-23
+
+### Security
+
+- npm: the installer no longer depends on `axios` and other packages with known vulnerabilities, which `npm audit` reported
+
+---
+
 ## [3.0.0] - 2026-12-22
 
 ### Security
