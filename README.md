@@ -231,7 +231,7 @@ Inspect database schema and return structured JSON.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS; options after `?` are refused), `sqlite:`, `duckdb:` |
+| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://` (these three apply `?sslmode=` with a value of `--ssl-mode`, refuse other TLS options and ignore the rest), `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS; options after `?` are refused), `sqlite:`, `duckdb:` |
 | `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
 | `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |

@@ -2310,6 +2310,43 @@ fn postgres16_query_stops_at_the_limits() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Rows that suddenly grow are not collected: 500 of them, 2 MB each, would need more memory than
+/// the process may have here.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_a_byte_limit_bounds_the_memory() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+
+    let growing = "SELECT CASE WHEN g <= 125 THEN 'x' ELSE repeat('x', 2000000) END AS v
+                   FROM generate_series(1, 700) g";
+    for sql in [growing.to_string(), growing.replace(" AS v", ", 1.0")] {
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -v 700000; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_plenum")])
+            .args(["query", "--dsn", &dsn, "--sql", &sql, "--max-bytes", "10000"])
+            .output()
+            .expect("spawn plenum");
+        let envelope = assert_envelope(&String::from_utf8_lossy(&output.stdout), true, "query");
+        assert_eq!(envelope["meta"]["rows_returned"], 125, "{sql}");
+        assert_eq!(envelope["meta"]["truncated_by"], "bytes", "{sql}");
+    }
+}
+
+/// The test server has no TLS, so a DSN that asks for it must not connect.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_sslmode_in_a_dsn_is_applied() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("dsn_sslmode");
+
+    let connected = limited(&home, &format!("{dsn}?sslmode=disable"), "SELECT 1", &[]);
+    assert_eq!(connected["ok"], true, "{connected}");
+    let refused = limited(&home, &format!("{dsn}?sslmode=require"), "SELECT 1", &[]);
+    assert_eq!(refused["error"]["code"], "CONNECTION_FAILED", "{refused}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Pages end exactly where the rows end, also when the rows come in several batches.
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]

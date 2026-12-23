@@ -1,8 +1,10 @@
 //! Reads a bound statement through a server-side portal, so the server stops at the limits.
 
 use std::future::Future;
+use std::pin::pin;
 use std::time::{Duration, Instant};
 
+use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{Client, Error, Portal, SimpleQueryMessage, Statement, Transaction};
@@ -61,9 +63,9 @@ pub(super) async fn read(
         let one_past_limit = caps.max_rows.map(|max| (max - page.rows.len()).saturating_add(1));
         let count = one_past_limit.into_iter().chain(page.next_batch()).min();
         let count = count.map(|count| count.min(LARGEST_BATCH));
-        let received = cursor.fetch(count, time_left).await?;
-        let ended = count.is_none_or(|count| received.len() < count);
-        if !received.into_iter().all(|row| page.push(row)) || ended {
+        let expected = count.map(|count| page.rows.len().saturating_add(count));
+        let wants_more = cursor.fetch(count, time_left, &mut page).await?;
+        if !wants_more || expected.is_none_or(|expected| page.rows.len() < expected) {
             break;
         }
         time_left = deadline;
@@ -125,26 +127,31 @@ impl<'a> Cursor<'a> {
         Ok(moved.unwrap_or(0))
     }
 
-    /// The next `count` rows, or all that are left.
+    /// Add the next `count` rows, or all that are left, to `page`. `false` once it needs no more.
     async fn fetch(
         &self,
         count: Option<usize>,
         deadline: Option<Instant>,
-    ) -> Result<Vec<Vec<Value>>> {
+        page: &mut Page,
+    ) -> Result<bool> {
         let Some(text) = &self.text else {
             let count = count.map_or(0, |count| i32::try_from(count).unwrap_or(i32::MAX));
-            let rows = self.transaction.query_portal(&self.portal, count);
-            return self.step(deadline, rows).await?.iter().map(row_to_json).collect();
+            let request = async {
+                let rows = self.transaction.query_portal_raw(&self.portal, count).await?;
+                add_rows(rows.map_ok(|row| Some(row_to_json(&row))), page).await
+            };
+            return self.step(deadline, request).await?;
         };
         let fetch = sql::fetch_rows(&text.portal, count);
-        let messages = self.step(deadline, self.transaction.simple_query(&fetch)).await?;
-        messages
-            .iter()
-            .filter_map(|message| match message {
-                SimpleQueryMessage::Row(row) => Some(text::row_to_json(row, &text.columns)),
+        let request = async {
+            let messages = self.transaction.client().simple_query_raw(&fetch).await?;
+            let rows = messages.map_ok(|message| match message {
+                SimpleQueryMessage::Row(row) => Some(text::row_to_json(&row, &text.columns)),
                 _ => None,
-            })
-            .collect()
+            });
+            add_rows(rows, page).await
+        };
+        self.step(deadline, request).await?
     }
 
     /// Wait for one request, which the server may work on until `deadline`.
@@ -166,4 +173,20 @@ impl<'a> Cursor<'a> {
             .map(|((), value)| value)
             .map_err(|e| execute_error(&e, self.types))
     }
+}
+
+/// Convert each row as it arrives, so that rows the page has no room for are never held together.
+async fn add_rows(
+    rows: impl Stream<Item = std::result::Result<Option<Result<Vec<Value>>>, Error>>,
+    page: &mut Page,
+) -> std::result::Result<Result<bool>, Error> {
+    let mut rows = pin!(rows);
+    while let Some(row) = rows.try_next().await? {
+        let Some(row) = row else { continue };
+        match row.map(|row| page.push(row)) {
+            Ok(true) => {}
+            finished => return Ok(finished),
+        }
+    }
+    Ok(Ok(true))
 }

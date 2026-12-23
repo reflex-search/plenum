@@ -63,6 +63,7 @@ keyring = "3"       # OS keychain credential storage (macOS Keychain, Windows Cr
 # Database drivers (native drivers only, NO sqlx)
 # Maximum engine isolation - each driver is completely independent
 tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-serde_json-1"], optional = true }  # PostgreSQL native driver
+futures-util = { version = "0.3", default-features = false, optional = true }  # reads PostgreSQL rows one at a time; tokio-postgres already uses it
 postgres-native-tls = { version = "0.5", optional = true }  # TLS for tokio-postgres
 # `vendored` compiles OpenSSL from source so release builds do not depend on a
 # system OpenSSL install or the OPENSSL_LIB_DIR/OPENSSL_DIR environment variables
@@ -88,7 +89,7 @@ uuid = { version = "1.0", optional = true }     # UUID type
 
 [features]
 default = ["all-engines"]  # Enable all database engines by default
-postgres = ["dep:tokio-postgres", "dep:chrono", "dep:uuid", "dep:postgres-native-tls", "dep:native-tls"]
+postgres = ["dep:tokio-postgres", "dep:futures-util", "dep:chrono", "dep:uuid", "dep:postgres-native-tls", "dep:native-tls"]
 mysql = ["dep:mysql_async"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb", "dep:chrono"]

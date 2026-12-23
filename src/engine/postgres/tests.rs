@@ -275,6 +275,21 @@ async fn test_execute_max_rows_limit() {
     setup.execute("DROP TABLE test_limit", &[]).await.ok();
 }
 
+/// The driver's own default falls back to plaintext when the server says it has no TLS.
+#[test]
+fn a_tls_mode_never_falls_back_to_plaintext() {
+    use tokio_postgres::config::SslMode as Driver;
+    let mode = |sslmode| {
+        let (ca_cert, client_cert, client_key) = (None, None, None);
+        let tls = Some(TlsConfig { sslmode, ca_cert, client_cert, client_key });
+        build_config(&ConnectionConfig { tls, ..local_config("app") }).unwrap().get_ssl_mode()
+    };
+    assert_eq!(mode(SslMode::Disable), Driver::Disable);
+    for sslmode in [SslMode::Require, SslMode::VerifyCa, SslMode::VerifyFull] {
+        assert_eq!(mode(sslmode.clone()), Driver::Require, "{sslmode:?}");
+    }
+}
+
 #[test]
 fn test_verify_ca_requires_ca_cert() {
     let tls = TlsConfig {

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
+use tokio_postgres::config::SslMode as DriverSslMode;
 use tokio_postgres::{Client, Config, NoTls};
 
 use super::error::{connection_error, describe, engine_error};
@@ -92,7 +93,8 @@ fn with_cause(error: PlenumError, cause: &str) -> PlenumError {
     }
 }
 
-/// `*` as the database name selects the default `postgres` database.
+/// `*` as the database name selects the default `postgres` database. The driver is told the TLS
+/// mode, because by itself it falls back to plaintext when the server says it has no TLS.
 pub(super) fn build_config(config: &ConnectionConfig) -> Result<Config> {
     let host = config
         .host
@@ -121,6 +123,10 @@ pub(super) fn build_config(config: &ConnectionConfig) -> Result<Config> {
 
     let mut options = Config::new();
     options.host(host).port(port).user(user).password(password).dbname(database);
+    options.ssl_mode(match config.tls.as_ref().map(|tls| &tls.sslmode) {
+        None | Some(SslMode::Disable) => DriverSslMode::Disable,
+        Some(SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull) => DriverSslMode::Require,
+    });
     Ok(options)
 }
 

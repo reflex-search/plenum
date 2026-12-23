@@ -540,7 +540,17 @@ impl ConnectionSource {
 
     fn resolve(self, binding: &Binding) -> Result<ConnectionConfig> {
         match self {
-            Self::Dsn { dsn, tls } => Ok(ConnectionConfig { tls, ..parse_dsn(&dsn)? }),
+            Self::Dsn { dsn, tls } => {
+                let mut config = parse_dsn(&dsn)?;
+                let modes = config.tls.as_ref().zip(tls.as_ref());
+                if modes.is_some_and(|(in_dsn, given)| in_dsn.sslmode != given.sslmode) {
+                    return Err(PlenumError::invalid_input(
+                        "'ssl_mode' contradicts the sslmode in the DSN",
+                    ));
+                }
+                config.tls = tls.or(config.tls);
+                Ok(config)
+            }
             Self::Named { name, overrides } => overrides.apply(binding.named(&name)?),
             Self::Explicit(connection) => connection.resolve(),
             Self::Bound { overrides } => overrides.apply(binding.fallback()?),
@@ -676,6 +686,20 @@ mod tests {
         let call = selection(json!({ "dsn": "mysql://u:p@h/d", "ssl_mode": "require" }));
         let config = call.resolve(&Binding::default()).unwrap();
         assert_eq!(config.tls.unwrap().sslmode, SslMode::Require);
+    }
+
+    #[test]
+    fn tls_fields_add_to_the_sslmode_of_a_dsn_but_do_not_contradict_it() {
+        let resolve = |fields: Value| {
+            let mut call = json!({ "dsn": "postgres://u:p@h/d?sslmode=verify-ca" });
+            call.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            selection(call).resolve(&Binding::default())
+        };
+        assert_eq!(resolve(json!({})).unwrap().tls.unwrap().sslmode, SslMode::VerifyCa);
+        let tls = resolve(json!({ "ssl_mode": "verify-ca", "ssl_ca": "ca.pem" })).unwrap().tls;
+        assert_eq!(tls.unwrap().ca_cert, Some(PathBuf::from("ca.pem")));
+        let error = resolve(json!({ "ssl_mode": "disable" })).unwrap_err();
+        assert_eq!(error.error_code(), "INVALID_INPUT");
     }
 
     #[test]

@@ -1959,3 +1959,23 @@ fn differences_from_the_server(
     assert!(allowed > 40, "the server allowed only {allowed} of the attempts");
     wrong
 }
+
+fn sslmode_in_a_dsn_is_applied(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let cipher = "SELECT variable_value FROM performance_schema.session_status
+                  WHERE variable_name = 'Ssl_cipher'";
+    for (options, encrypted) in [("", false), ("?sslmode=require", true)] {
+        let envelope = query_ok(&home, &format!("{dsn}{options}"), cipher);
+        let cipher = envelope.pointer("/data/rows/0/0").and_then(Value::as_str);
+        assert_eq!(cipher.map(|cipher| !cipher.is_empty()), Some(encrypted), "{envelope}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_sslmode_in_a_dsn_is_applied,
+    mysql84_sslmode_in_a_dsn_is_applied,
+    sslmode_in_a_dsn_is_applied
+);
