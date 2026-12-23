@@ -242,14 +242,15 @@ Give exactly one operation.
 |------|---------|-------------|
 | `--list-databases` | — | List all databases (requires a wildcard/no-database connection) |
 | `--list-schemas` | — | List all schemas (PostgreSQL/DuckDB) |
-| `--list-tables` | — | List all table names |
-| `--list-views` | — | List all view names |
+| `--list-tables` | — | List all table names. On PostgreSQL that includes partitioned tables, their partitions and foreign tables |
+| `--list-views` | — | List all view names, materialized views included |
 | `--list-indexes [TABLE]` | — | List all indexes, optionally filtered to a single table |
+| `--describe-schema` | — | Return full details for every table and view of the schema in one call, view definitions included. The output can be large: list the names first when you do not know the schema |
 | `--table <TABLE>` | — | Return full details for a specific table |
 | `--view <VIEW>` | — | Return details for a specific view |
 | `--target-database <DB>` | — | Switch to a different database before introspecting |
 | `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB) |
-| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys) |
+| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys, check constraints, view definitions) |
 | `--diff-against-project-path <PATH>` | current project | Project path for the `--diff-against` connection (for cross-project comparison) |
 
 #### Detail flags (apply when using `--table`)
@@ -260,6 +261,16 @@ Give exactly one operation.
 | `--primary-key <true\|false>` | `true` | Include primary key details |
 | `--foreign-keys <true\|false>` | `true` | Include foreign key details |
 | `--indexes <true\|false>` | `true` | Include index details |
+| `--check-constraints <true\|false>` | `true` | Include check constraints |
+
+Each column has the engine's own full type in `data_type`, such as `character varying(255)` or `int unsigned`. `enum_values` and `generated` appear only on enum and generated columns.
+
+Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell is not guessed:
+
+- SQLite and DuckDB store no name for some constraints. Plenum then makes one up from the table name, such as `check_users_0`.
+- MySQL and SQLite indexes on an expression list only their plain columns.
+- MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
+- MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
 
 #### Examples
 
@@ -288,7 +299,10 @@ plenum introspect --name prod --list-views
 # List indexes for a specific table
 plenum introspect --name prod --list-indexes users
 
-# Get full details for a table (columns, PKs, FKs, indexes)
+# Get full details for every table and view in one call
+plenum introspect --name prod --describe-schema
+
+# Get full details for a table (columns, PKs, FKs, indexes, checks)
 plenum introspect --name prod --table users
 
 # Get table details without indexes
