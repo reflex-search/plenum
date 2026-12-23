@@ -484,6 +484,7 @@ fn text_with_no_certain_reading_is_rejected() {
             "SELECT #x",
             "SELECT 1 #",
             "SELECT 1$a$ ' $a$",
+            "SELECT 1$a$",
             "SELECT `a",
             "SELECT \u{2018}a\u{2019}",
             "SELECT 1\u{2003}FROM t",

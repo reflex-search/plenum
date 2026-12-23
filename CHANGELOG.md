@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- ClickHouse is the fifth engine: `--engine clickhouse` or a `clickhouse://` DSN, over HTTP, with TLS modes, `{name:Type}` parameters, structured explain, introspection and `write_access`. Its SQL passes a check of its own, and every request runs in the server's read-only mode
+- ClickHouse is the fifth engine: `--engine clickhouse` or a `clickhouse://` DSN, over HTTP, with TLS modes, `{name:Type}` parameters, structured explain, introspection and `write_access`. Only reviewed functions may be called, every request runs in the server's read-only mode, and parameters that the server would change are refused
 - `plenum mcp --locked` limits an agent to the bound connection: arguments that choose, describe or save another one are refused and not offered. DuckDB SQL cannot open other files or URLs there. `SECURITY.md` says what the lock does not stop
 - `plenum mcp --max-rows`, `--max-bytes` and `--timeout-ms` are ceilings for every `query` call. A call that omits a limit gets the ceiling, and one that asks for more is refused
 - MCP protocol 2026-07-28 with `server/discover`, version negotiation for older clients, and tool annotations
