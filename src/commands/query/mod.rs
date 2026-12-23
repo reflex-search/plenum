@@ -161,6 +161,7 @@ pub async fn run(
         QueryData::Timing(TimeOnlyResult {
             execution_ms: result.execution_ms,
             rows_matched: result.rows.len(),
+            rows_truncated: result.rows_truncated,
         })
     } else {
         QueryData::Rows(result)

@@ -448,6 +448,37 @@ plenum mcp --project-path /abs/path/to/project --name prod  # pin to a named con
 plenum mcp --dsn-env DATABASE_URL                        # read DSN from a named env var
 ```
 
+### Recommended for agents: one locked connection with ceilings
+
+```json
+{
+  "mcpServers": {
+    "plenum": {
+      "command": "plenum",
+      "args": [
+        "mcp", "--project-path", "/abs/path/to/your/project", "--name", "dev", "--locked",
+        "--max-rows", "1000", "--max-bytes", "200000", "--timeout-ms", "30000"
+      ]
+    }
+  }
+}
+```
+
+Without `--locked`, the binding is only a default: a tool call can name another connection, server or file. With it, the agent can use only the bound connection.
+
+| Flag | Effect |
+|------|--------|
+| `--locked` | Every argument that chooses, describes or saves a connection fails with `CAPABILITY_VIOLATION` and is absent from the tool schemas. `connect` only tests the bound connection. Needs `--project-path` with `--name`, or `--dsn-env`. `target_database` stays available only if the bound connection's database is `*`. DuckDB opens with no access to other files or URLs. |
+| `--max-rows N` | A `query` call that omits `max_rows` gets `N`. One that asks for more fails with `INVALID_INPUT`. |
+| `--max-bytes N` | The same for `max_bytes`. |
+| `--timeout-ms N` | The same for `timeout_ms`. |
+
+The ceilings work with or without `--locked`. [SECURITY.md](SECURITY.md#what---locked-does-not-stop) states what the lock does not stop. In short: if the agent can edit the project's files, use `--dsn-env`, because a config file it can edit can redirect the connection.
+
+The server speaks MCP `2026-07-28`, and the older `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` for clients that send `initialize`.
+
+If the flags do not fit together, the server does not start and prints a JSON error envelope on stderr.
+
 ### cwd-Coupling Warning
 
 When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connection resolution falls back to the server process's working directory. MCP clients (Claude Desktop, editors, daemons) launch `plenum mcp` from arbitrary directories — often not your project root. The result is a failed resolution, not a wrong connection: the tool call fails with a structured error that names the missing flag to add.
@@ -469,9 +500,9 @@ When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connec
 
 ### MCP tools
 
-Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and take precedence over the binding set at server start. An unknown argument is an error.
+Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and, unless the server is `--locked`, take precedence over the binding set at server start. An unknown argument is an error.
 
-A failed call returns JSON-RPC error `-32603` with Plenum's code in `error.data.code`, for example `CAPABILITY_VIOLATION`.
+A failed call returns a tool result with `isError: true`. Its text is JSON with Plenum's `code` and `message`, for example `{"code": "CAPABILITY_VIOLATION", "message": "..."}`. JSON-RPC errors are only for malformed requests, unknown methods and unknown tools.
 
 #### `connect` tool
 

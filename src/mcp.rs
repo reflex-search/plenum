@@ -1,47 +1,42 @@
 //! The MCP server: JSON-RPC 2.0 over stdio, one JSON document per line.
 //!
-//! Each tool is one command. This module turns tool arguments into the command's input and its
-//! result into a tool result; the rules live in [`crate::commands`].
+//! It serves two protocol eras. A request that names its version in `_meta` is answered by that
+//! version alone; an `initialize` request opens the older, handshake-based one for the process.
+//! The tools themselves are in [`tools`].
+
+mod tools;
 
 use std::io::{self, BufRead, BufReader, Write};
 
-use schemars::gen::SchemaSettings;
-use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::commands::connect::ConnectInput;
-use crate::commands::connection::Binding;
-use crate::commands::introspect::IntrospectInput;
-use crate::commands::query::QueryInput;
-use crate::commands::{connect, introspect, query, Failure, Reply};
-use crate::error::{PlenumError, Result};
+pub use tools::{Server, ServerFlags};
 
+const INVALID_PARAMS: i32 = -32602;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INTERNAL_ERROR: i32 = -32603;
+const UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022;
 
-const CONNECT: &str = "Test a database connection, or save one. Without 'save': connect, return \
-    server details, disconnect; nothing is stored. The result's 'write_access' reports the rights \
-    of the database user: unless 'can_write' is false, advise a database user that cannot write. \
-    With 'save': store the described connection without connecting. Passwords are accepted only by \
-    reference ('password_env', or 'keychain_service' with 'keychain_account'); 'password' and \
-    'password_command' fail with CAPABILITY_VIOLATION.";
+/// The stateless revision, whose results carry `resultType`, `serverInfo` and caching hints.
+const STATELESS: &str = "2026-07-28";
+const LATEST_WITH_HANDSHAKE: &str = "2025-11-25";
+const SUPPORTED: [&str; 5] =
+    [STATELESS, LATEST_WITH_HANDSHAKE, "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INTROSPECT: &str = "Read database structure. Give exactly one operation: list_databases, \
-    list_schemas, list_tables, list_views, list_indexes, table, view or diff_against. Omit the \
-    connection fields to use the project's default connection, or name a saved one with \
-    'connection'; describe a one-off connection only when none is saved. The result's 'type' names \
-    its shape (table_list, table_details, ...); diff_against returns 'diff' with tables and views \
-    added, removed and changed.";
+const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
-const QUERY: &str = "Run one read-only SQL statement. Writes and DDL (INSERT, UPDATE, DELETE, \
-    CREATE, DROP, ALTER, ...) always fail with CAPABILITY_VIOLATION: show the user such SQL to run \
-    themselves. Omit the connection fields to use the project's default connection, or name a \
-    saved one with 'connection'; describe a one-off connection only when none is saved. Large \
-    results can exceed your client's response limit, so set max_rows (start with 10) and page with \
-    offset. Bind user-supplied values with 'params'; Plenum enforces read-only access, not SQL \
-    safety. Returns columns and rows, with rows_truncated when a limit cut them.";
+/// How long a client may reuse the tool list. It changes only with the server's flags and config.
+const LIST_TTL_MS: u32 = 300_000;
+
+/// The `error` member of a JSON-RPC response. Failed tool calls are not faults but tool results.
+type Fault = Value;
+
+fn fault(code: i32, message: impl Into<String>) -> Fault {
+    json!({ "code": code, "message": message.into() })
+}
 
 #[derive(Deserialize)]
 struct Request {
@@ -49,19 +44,25 @@ struct Request {
     _version: String,
     id: Option<Value>,
     method: String,
-    params: Option<Value>,
+    #[serde(default)]
+    params: Value,
 }
 
 /// Answer requests from stdin until it closes, or fail when stdin or stdout does.
 ///
-/// Lines without a usable `id` (notifications, unparseable input) get no response, because strict
-/// clients drop the connection on one.
-pub async fn serve(binding: &Binding) -> io::Result<()> {
+/// Messages without a usable `id` (notifications, unparseable input) get no response, because
+/// strict clients drop the connection on one.
+pub async fn serve(server: &Server) -> io::Result<()> {
+    let mut session = Session { server, initialized: false };
     for line in BufReader::new(io::stdin()).lines() {
-        let Ok(Request { id: Some(id), method, params, .. }) = serde_json::from_str(&line?) else {
-            continue;
+        let response = match serde_json::from_str(&line?) {
+            Ok(Value::Array(batch)) => session.answer_batch(batch).await,
+            Ok(message) => session.answer(message).await,
+            Err(_) => None,
         };
-        respond(&answer(&id, &method, params, binding).await)?;
+        if let Some(response) = response {
+            respond(&response)?;
+        }
     }
     Ok(())
 }
@@ -73,184 +74,112 @@ fn respond(response: &Value) -> io::Result<()> {
     stdout.flush()
 }
 
-async fn answer(id: &Value, method: &str, params: Option<Value>, binding: &Binding) -> Value {
-    let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "plenum", "version": env!("CARGO_PKG_VERSION") }
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => list_tools(),
-        "tools/call" => call_tool(params.unwrap_or_default(), binding).await,
-        "resources/list" => Ok(json!({ "resources": [] })),
-        "prompts/list" => Ok(json!({ "prompts": [] })),
-        _ => {
-            let message = format!("Unknown method: {method}");
-            let error = json!({ "code": METHOD_NOT_FOUND, "message": message });
-            return json!({ "jsonrpc": "2.0", "id": id, "error": error });
+/// One client on stdio. Only `initialize` is remembered, as the older revisions require.
+struct Session<'a> {
+    server: &'a Server,
+    initialized: bool,
+}
+
+impl Session<'_> {
+    /// Revision 2025-03-26 requires servers to accept batches.
+    async fn answer_batch(&mut self, batch: Vec<Value>) -> Option<Value> {
+        let mut responses = Vec::new();
+        for message in batch {
+            responses.extend(self.answer(message).await);
         }
-    };
-    match result {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err(error) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": INTERNAL_ERROR,
-                "message": error.message(),
-                "data": { "code": error.error_code() }
+        (!responses.is_empty()).then_some(Value::Array(responses))
+    }
+
+    async fn answer(&mut self, message: Value) -> Option<Value> {
+        let Request { id, method, params, .. } = serde_json::from_value(message).ok()?;
+        let id = id?;
+        Some(match self.result(&method, params).await {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err(fault) => json!({ "jsonrpc": "2.0", "id": id, "error": fault }),
+        })
+    }
+
+    async fn result(&mut self, method: &str, params: Value) -> Result<Value, Fault> {
+        let version = &params["_meta"][PROTOCOL_VERSION];
+        if version.is_null() && method == "initialize" {
+            self.initialized = true;
+            return Ok(initialize(&params["protocolVersion"]));
+        }
+        if version.is_null() && (self.initialized || method == "ping") {
+            return self.call(method, params, false).await;
+        }
+        let version = requested_version(&params["_meta"])?;
+        self.call(method, params, version == STATELESS).await
+    }
+
+    async fn call(&self, method: &str, params: Value, stateless: bool) -> Result<Value, Fault> {
+        let mut result = match (method, stateless) {
+            ("tools/list", _) => {
+                let tools = self.server.list_tools();
+                json!({ "tools": tools.map_err(|e| fault(INTERNAL_ERROR, e.message()))? })
             }
-        }),
+            ("tools/call", _) => self.server.call_tool(params).await?,
+            ("server/discover", true) => {
+                json!({ "supportedVersions": SUPPORTED, "capabilities": { "tools": {} } })
+            }
+            ("ping", false) => json!({}),
+            ("resources/list", false) => json!({ "resources": [] }),
+            ("prompts/list", false) => json!({ "prompts": [] }),
+            _ => return Err(fault(METHOD_NOT_FOUND, format!("Unknown method: {method}"))),
+        };
+        if stateless {
+            result["resultType"] = json!("complete");
+            result["_meta"] = json!({ SERVER_INFO: server_info() });
+            if method != "tools/call" {
+                result["ttlMs"] = json!(LIST_TTL_MS);
+                result["cacheScope"] = json!("private");
+            }
+        }
+        Ok(result)
     }
 }
 
-fn list_tools() -> Result<Value> {
-    let tool = |name: &str, description: &str, schema: Value| json!({ "name": name, "description": description, "inputSchema": schema });
-    Ok(json!({ "tools": [
-        tool("introspect", INTROSPECT, input_schema::<IntrospectInput>()?),
-        tool("query", QUERY, input_schema::<QueryInput>()?),
-        tool("connect", CONNECT, input_schema::<ConnectInput>()?),
-    ] }))
+/// Agree to the version the client asked for, or offer the latest one that has this handshake.
+fn initialize(asked: &Value) -> Value {
+    let version = SUPPORTED
+        .into_iter()
+        .find(|version| *version != STATELESS && asked == version)
+        .unwrap_or(LATEST_WITH_HANDSHAKE);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": {} },
+        "serverInfo": server_info()
+    })
 }
 
-async fn call_tool(mut params: Value, binding: &Binding) -> Result<Value> {
-    let arguments = params["arguments"].take();
-    match params["name"].as_str() {
-        Some("connect") => {
-            tool_result(connect::run(parse_arguments(arguments, true)?, binding).await)
-        }
-        Some("introspect") => {
-            tool_result(introspect::run(parse_arguments(arguments, false)?, binding).await)
-        }
-        Some("query") => tool_result(query::run(parse_arguments(arguments, false)?, binding).await),
-        Some(name) => Err(PlenumError::invalid_input(format!("Unknown tool: {name}"))),
-        None => Err(PlenumError::invalid_input("Missing tool name")),
-    }
+fn server_info() -> Value {
+    json!({ "name": "plenum", "version": env!("CARGO_PKG_VERSION") })
 }
 
-fn tool_result<T: Serialize>(result: std::result::Result<Reply<T>, Failure>) -> Result<Value> {
-    let data = result.map_err(|failure| failure.error)?.data;
-    let text = serde_json::to_string_pretty(&data).map_err(|e| unserializable(&e))?;
-    Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": false }))
-}
-
-fn unserializable(error: &serde_json::Error) -> PlenumError {
-    PlenumError::engine_error("plenum", format!("could not serialize the response: {error}"))
-}
-
-/// The JSON Schema a client sees for a command's input: plain types, nothing nested or nullable.
-fn input_schema<T: JsonSchema>() -> Result<Value> {
-    let settings = SchemaSettings::draft07().with(|settings| {
-        settings.option_add_null_type = false;
-        settings.inline_subschemas = true;
-    });
-    let root = settings.into_generator().into_root_schema_for::<T>();
-    let mut root = serde_json::to_value(root).map_err(|e| unserializable(&e))?;
-    let mut properties = root["properties"].take();
-    for property in properties.as_object_mut().into_iter().flat_map(Map::values_mut) {
-        let Some(property) = property.as_object_mut() else { continue };
-        property.remove("format");
-        property.retain(|key, value| key != "default" || !value.is_null());
-        if property.get("type") == Some(&json!("integer")) {
-            property.insert("type".to_string(), json!("number"));
-        }
-        if property.get("items") == Some(&json!(true)) {
-            property.insert("items".to_string(), json!({}));
-        }
-    }
-    let mut schema = json!({
-        "type": "object",
-        "properties": properties,
-        "additionalProperties": false
-    });
-    if let Some(required) = root.get("required") {
-        schema["required"] = required.clone();
-    }
-    Ok(schema)
-}
-
-/// Parse tool arguments, refusing whatever this surface must not accept.
-fn parse_arguments<T>(arguments: Value, is_connect: bool) -> Result<T>
-where
-    T: DeserializeOwned + JsonSchema,
-{
-    let mut arguments = match arguments {
-        Value::Null => Map::new(),
-        Value::Object(arguments) => arguments,
-        _ => return Err(PlenumError::invalid_input("Tool arguments must be a JSON object")),
+/// The version a self-describing request names, once its metadata is complete.
+fn requested_version(meta: &Value) -> Result<&'static str, Fault> {
+    let Some(requested) = meta[PROTOCOL_VERSION].as_str() else {
+        return Err(fault(
+            INVALID_PARAMS,
+            format!(
+                "Missing '{PROTOCOL_VERSION}' in params._meta. Send it with every request, or \
+                 send 'initialize' first. Supported versions: {}",
+                SUPPORTED.join(", ")
+            ),
+        ));
     };
-    if arguments.contains_key("password_command") {
-        return Err(PlenumError::capability_violation(
-            "'password_command' runs a shell command, so MCP tools always refuse it with \
-             CAPABILITY_VIOLATION. Use 'password_env', or 'keychain_service' with 'keychain_account'",
+    let Some(version) = SUPPORTED.into_iter().find(|version| *version == requested) else {
+        let mut unsupported = fault(UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version");
+        unsupported["data"] = json!({ "supported": SUPPORTED, "requested": requested });
+        return Err(unsupported);
+    };
+    if !meta[CLIENT_CAPABILITIES].is_object() {
+        return Err(fault(
+            INVALID_PARAMS,
+            format!(
+                "Missing '{CLIENT_CAPABILITIES}' in params._meta: send an object, {{}} for none"
+            ),
         ));
     }
-    if is_connect && arguments.get("password").is_some_and(|password| !password.is_null()) {
-        return Err(PlenumError::capability_violation(
-            "The connect tool always refuses a plaintext 'password' with CAPABILITY_VIOLATION. Use \
-             'password_env', or 'keychain_service' with 'keychain_account'",
-        ));
-    }
-    let schema = input_schema::<T>()?;
-    if let Some(unknown) = arguments.keys().find(|name| schema["properties"].get(name).is_none()) {
-        return Err(PlenumError::invalid_input(format!("Unknown argument '{unknown}'")));
-    }
-    arguments.retain(|_, value| !value.is_null());
-    serde_json::from_value(Value::Object(arguments.clone()))
-        .map_err(|_| invalid_argument::<T>(arguments))
-}
-
-/// Name the argument that does not parse and what was expected, without repeating its value, which
-/// may be a secret.
-fn invalid_argument<T: DeserializeOwned>(arguments: Map<String, Value>) -> PlenumError {
-    let error = arguments.into_iter().find_map(|(name, value)| {
-        let error = serde_json::from_value::<T>(json!({ name.clone(): value })).err()?.to_string();
-        let expected = error.rsplit_once(", expected ").map_or("another value", |(_, e)| e);
-        Some(format!("Invalid value for argument '{name}': expected {expected}"))
-    });
-    PlenumError::invalid_input(error.unwrap_or_else(|| "Invalid arguments".to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn ping_returns_empty_result_not_an_error() {
-        let response = answer(&json!(1), "ping", None, &Binding::default()).await;
-        assert_eq!(response, json!({ "jsonrpc": "2.0", "id": 1, "result": {} }));
-    }
-
-    #[tokio::test]
-    async fn unknown_method_returns_json_rpc_method_not_found() {
-        let response = answer(&json!(7), "does/not/exist", None, &Binding::default()).await;
-        assert_eq!(response["error"]["code"], json!(-32601));
-    }
-
-    #[tokio::test]
-    async fn a_call_without_params_is_invalid_input() {
-        let response = answer(&json!(1), "tools/call", None, &Binding::default()).await;
-        assert_eq!(response["error"]["data"]["code"], json!("INVALID_INPUT"));
-    }
-
-    #[test]
-    fn a_rejected_value_is_described_but_never_repeated() {
-        for (arguments, name, expected) in [
-            (json!({ "password": 12345 }), "password", "a string"),
-            (json!({ "port": 70000 }), "port", "u16"),
-            (json!({ "engine": "12345" }), "engine", "`postgres`"),
-        ] {
-            let error = parse_arguments::<QueryInput>(arguments, false).err().unwrap().message();
-            assert!(error.contains(name) && error.contains(expected), "{error}");
-            assert!(!error.contains("12345") && !error.contains("70000"), "{error}");
-        }
-    }
-
-    #[test]
-    fn connect_save_rejects_invalid_location() {
-        let arguments = json!({ "save": "cloud", "engine": "sqlite", "file": "/tmp/x.db" });
-        let error = parse_arguments::<ConnectInput>(arguments, true).err().unwrap().message();
-        assert!(error.contains("local") && error.contains("global"), "{error}");
-    }
+    Ok(version)
 }

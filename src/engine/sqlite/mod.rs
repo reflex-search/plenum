@@ -191,6 +191,7 @@ mod tests {
             engine: DatabaseType::SQLite,
             file: None,
             tls: None,
+            isolated: false,
             host: None,
             port: None,
             user: None,

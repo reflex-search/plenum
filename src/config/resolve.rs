@@ -66,8 +66,16 @@ pub fn resolve_connection_in_project(
     project_path: &str,
     name: Option<&str>,
 ) -> Result<ConnectionConfig> {
+    find_connection_in_project(project_path, name)?.resolve()
+}
+
+/// Find the same connection as [`resolve_connection_in_project`], without resolving its password.
+pub fn find_connection_in_project(
+    project_path: &str,
+    name: Option<&str>,
+) -> Result<StoredConnection> {
     let registry = load_merged(Path::new(project_path))?;
-    find(&registry, &project_key(project_path), name)?.resolve()
+    find(&registry, &project_key(project_path), name).cloned()
 }
 
 /// List stored connections by name without resolving secrets. Callers must not output `password`.

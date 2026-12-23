@@ -54,6 +54,7 @@ fn test_missing_database_error() {
         database: None,
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = build_config(&config);
@@ -134,6 +135,7 @@ async fn test_validate_connection_missing_host() {
         database: Some("postgres".to_string()),
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = PostgresEngine::validate_connection(&config).await;

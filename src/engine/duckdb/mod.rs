@@ -55,9 +55,9 @@ impl DatabaseEngine for DuckDbEngine {
 fn connection_info(config: &ConnectionConfig) -> Result<ConnectionInfo> {
     let path = database_path(config)?;
     let version: String =
-        open(path)?.query_row(sql::VERSION, [], |row| row.get(0)).map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to query DuckDB version: {e}"))
-        })?;
+        open(path, config.isolated)?.query_row(sql::VERSION, [], |row| row.get(0)).map_err(
+            |e| PlenumError::connection_failed(format!("Failed to query DuckDB version: {e}")),
+        )?;
     let file_name = std::path::Path::new(path).file_name().and_then(|name| name.to_str());
 
     Ok(ConnectionInfo {
@@ -81,7 +81,7 @@ fn introspect(
             "DuckDB does not support --database parameter (use a different connection config to target a different database file)",
         ));
     }
-    introspect::run(&open(path)?, operation, schema.unwrap_or(DEFAULT_SCHEMA))
+    introspect::run(&open(path, config.isolated)?, operation, schema.unwrap_or(DEFAULT_SCHEMA))
 }
 
 fn execute(
@@ -98,7 +98,7 @@ fn execute(
         )));
     }
 
-    let conn = open(path)?;
+    let conn = open(path, config.isolated)?;
     let _timer = caps
         .timeout_ms
         .map(|ms| {
@@ -144,17 +144,26 @@ fn database_path(config: &ConnectionConfig) -> Result<&str> {
 }
 
 /// `:memory:` cannot open read-only, but it holds nothing to protect.
-fn open(path: &str) -> Result<Connection> {
-    let opened = if path == ":memory:" {
-        Connection::open_in_memory()
-    } else {
-        let config = Config::default()
+fn open(path: &str, isolated: bool) -> Result<Connection> {
+    let mut config = Config::default();
+    if path != ":memory:" {
+        config = config
             .access_mode(AccessMode::ReadOnly)
             .map_err(driver_error("configure read-only mode"))?;
-        Connection::open_with_flags(path, config)
-    };
-    opened
+    }
+    if isolated {
+        config = isolate(config).map_err(driver_error("configure isolation"))?;
+    }
+    Connection::open_with_flags(path, config)
         .map_err(|e| PlenumError::connection_failed(format!("Failed to open DuckDB database: {e}")))
+}
+
+/// Leave SQL only the opened database: no other files, no URLs, no extensions, no way back.
+fn isolate(config: Config) -> duckdb::Result<Config> {
+    config
+        .enable_external_access(false)?
+        .enable_autoload_extension(false)?
+        .with("lock_configuration", "true")
 }
 
 fn driver_error<E: Display>(action: &str) -> impl FnOnce(E) -> PlenumError + '_ {
@@ -203,6 +212,7 @@ mod tests {
             engine: DatabaseType::DuckDB,
             file: None,
             tls: None,
+            isolated: false,
             host: None,
             port: None,
             user: None,
@@ -234,7 +244,8 @@ mod tests {
             conn.execute_batch("CREATE TABLE t (id INTEGER)").expect("seed");
         }
 
-        let conn = open(temp_file.to_str().unwrap()).expect("Failed to open read-only connection");
+        let conn =
+            open(temp_file.to_str().unwrap(), false).expect("Failed to open read-only connection");
 
         let insert_result = conn.execute("INSERT INTO t VALUES (1)", []);
         assert!(insert_result.is_err(), "INSERT must be rejected at the DuckDB storage layer");

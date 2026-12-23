@@ -49,6 +49,14 @@ Only `src/config/store.rs` writes these files. A save locks `<config>.lock`, rea
 
 Only `src/config/credentials.rs` reads environment variables, runs password commands or opens the keychain.
 
+## The MCP server
+
+`src/mcp.rs` speaks the protocol and `src/mcp/tools.rs` describes and calls the tools.
+
+The server serves two protocol eras in one process. A request that names its version in `_meta` stands alone, as revision 2026-07-28 requires. An `initialize` request opens the older, handshake-based protocol, and is the only thing the server remembers between requests.
+
+With `--locked`, each tool accepts only the arguments in `Tool::arguments_when_locked`. The list names what is safe, so a new argument is refused until someone adds it, and a unit test fails until someone decides.
+
 ## Output
 
-The CLI prints one JSON envelope from `src/output.rs`. The MCP server returns the same data as a tool result. MCP errors carry Plenum's error code in `error.data.code`. `schemas/` holds the generated JSON Schemas.
+The CLI prints one JSON envelope from `src/output.rs`. The MCP server returns the same data as a tool result. A failed tool call is a result with `isError: true`, whose text is JSON with Plenum's `code` and `message`, so the model sees it. JSON-RPC errors are for protocol faults. `schemas/` holds the generated JSON Schemas.
