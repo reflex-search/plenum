@@ -1,5 +1,6 @@
 //! `SQLite` engine. Files open read-only, so `SQLite` itself also rejects writes.
 
+mod definition;
 mod explain;
 mod introspect;
 mod query;
@@ -13,6 +14,7 @@ use std::future::{ready, Future};
 use std::time::{Duration, Instant};
 
 use crate::capability::ReadOnlySql;
+use crate::engine::file_access::write_access;
 use crate::engine::{
     Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, ExplainFormat,
     IntrospectOperation, IntrospectResult, QueryResult,
@@ -62,6 +64,7 @@ fn connection_info(config: &ConnectionConfig) -> Result<ConnectionInfo> {
         database_version: version,
         connected_database: file_name.unwrap_or(path).to_string(),
         user: "N/A".to_string(),
+        write_access: write_access(path),
     })
 }
 
@@ -189,6 +192,7 @@ mod tests {
             engine: DatabaseType::SQLite,
             file: None,
             tls: None,
+            isolated: false,
             host: None,
             port: None,
             user: None,

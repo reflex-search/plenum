@@ -14,25 +14,15 @@ pub(super) fn split_list(list: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut depth = 0_usize;
-    let mut quote = None;
-    let mut escaped = false;
-    for (index, c) in list.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quote.is_some() {
-            escaped = c == '\\';
-            quote = quote.filter(|open| *open != c);
-        } else {
-            match c {
-                '\'' | '`' => quote = Some(c),
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    parts.push(list.get(start..index).unwrap_or_default().trim());
-                    start = index + 1;
-                }
-                _ => {}
+    for (index, c) in unquoted(list) {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(list.get(start..index).unwrap_or_default().trim());
+                start = index + 1;
             }
+            _ => {}
         }
     }
     parts.push(list.get(start..).unwrap_or_default().trim());
@@ -40,19 +30,53 @@ pub(super) fn split_list(list: &str) -> Vec<&str> {
     parts
 }
 
+/// The characters outside quoted text and names, with their positions.
+fn unquoted(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut quote = None;
+    let mut escaped = false;
+    text.char_indices().filter(move |(_, c)| {
+        if escaped {
+            escaped = false;
+        } else if quote.is_some() {
+            escaped = *c == '\\';
+            quote = quote.filter(|open| open != c);
+        } else if matches!(c, '\'' | '`') {
+            quote = Some(*c);
+        } else {
+            return true;
+        }
+        false
+    })
+}
+
+/// The text of a quoted name or value, and what follows it. The server escapes with a backslash.
+fn split_quoted(text: &str) -> Option<(String, &str)> {
+    let quote = text.chars().next().filter(|c| matches!(c, '\'' | '`'))?;
+    let mut plain = String::new();
+    let mut chars = text.chars();
+    chars.next();
+    while let Some(c) = chars.next() {
+        match c {
+            _ if c == quote => return Some((plain, chars.as_str())),
+            '\\' => plain.extend(chars.next().map(|escaped| match escaped {
+                '0' => '\0',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                other => other,
+            })),
+            other => plain.push(other),
+        }
+    }
+    None
+}
+
 /// A tuple element such as `price Decimal(9, 2)` as its name and type.
 pub(super) fn split_field(field: &str) -> (Option<String>, &str) {
-    if let Some(rest) = field.strip_prefix('`') {
-        let mut escaped = false;
-        let close = rest.char_indices().find(|(_, c)| {
-            let closes = *c == '`' && !escaped;
-            escaped = *c == '\\' && !escaped;
-            closes
-        });
-        if let Some((name, data_type)) = close.and_then(|(at, _)| rest.split_at_checked(at)) {
-            let name = name.replace("\\`", "`").replace("\\\\", "\\");
-            return (Some(name), data_type.trim_start_matches('`').trim());
-        }
+    if let Some((name, data_type)) = split_quoted(field) {
+        return (Some(name), data_type.trim());
     }
     match field.split_once(' ') {
         Some((name, data_type)) if !name.contains('(') => {
@@ -60,6 +84,54 @@ pub(super) fn split_field(field: &str) -> (Option<String>, &str) {
         }
         _ => (None, field),
     }
+}
+
+/// The names in an `Enum` type, also when it is nullable.
+pub(super) fn enum_values(data_type: &str) -> Option<Vec<String>> {
+    match split_type(data_type) {
+        ("Nullable" | "LowCardinality", arguments) => enum_values(arguments.first()?),
+        ("Enum8" | "Enum16", arguments) => {
+            arguments.into_iter().map(|value| Some(split_quoted(value)?.0)).collect()
+        }
+        _ => None,
+    }
+}
+
+/// What stands between the parentheses of a `CREATE TABLE` statement as the server writes it: the
+/// columns, then `INDEX name ...`, `CONSTRAINT name ...` and others, each with a quoted name where
+/// one is needed.
+///
+/// A user with only `SELECT` may read this statement, but not the server's own list of indexes.
+pub(super) fn table_elements(create_table: &str) -> Vec<&str> {
+    let body = unquoted(create_table).find(|(_, c)| *c == '(');
+    let body = body.and_then(|(open, _)| create_table.get(open + 1..)).unwrap_or_default();
+    let mut depth = 0_usize;
+    let end = unquoted(body).find(|(_, c)| {
+        let closes = *c == ')' && depth == 0;
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        closes
+    });
+    split_list(end.and_then(|(end, _)| body.get(..end)).unwrap_or_default())
+}
+
+/// The name and condition of a `CHECK` constraint. The server does not enforce an `ASSUME` one.
+pub(super) fn check_constraint(element: &str) -> Option<(String, String)> {
+    let (name, rest) = split_field(element.strip_prefix("CONSTRAINT ")?);
+    Some((name?, rest.strip_prefix("CHECK ")?.to_string()))
+}
+
+/// The name and expression of a data-skipping index.
+pub(super) fn index(element: &str) -> Option<(String, &str)> {
+    let (name, rest) = split_field(element.strip_prefix("INDEX ")?);
+    let is_type = |at: usize| rest.get(at..).is_some_and(|tail| tail.starts_with(" TYPE "));
+    let end = unquoted(rest).map(|(at, _)| at).find(|at| is_type(*at))?;
+    let expression = rest.get(..end)?;
+    let inner = expression.strip_prefix('(').and_then(|inner| inner.strip_suffix(')'));
+    Some((name?, inner.unwrap_or(expression)))
 }
 
 #[cfg(test)]
@@ -92,5 +164,31 @@ mod tests {
         ] {
             assert_eq!(split_field(field), (name.map(String::from), data_type), "{field}");
         }
+    }
+
+    #[test]
+    fn enum_values_are_the_names_without_their_numbers() {
+        let names = |data_type| enum_values(data_type).unwrap_or_default().join("|");
+        assert_eq!(names(r"Enum8('it\'s, (' = 1, 'b\\n = 2' = 2)"), r"it's, (|b\n = 2");
+        assert_eq!(names("LowCardinality(Nullable(Enum16('a' = -1)))"), "a");
+        assert_eq!(enum_values("Array(Enum8('a' = 1))"), None);
+        assert_eq!(enum_values("String"), None);
+    }
+
+    #[test]
+    fn indexes_and_checks_are_found_among_the_columns() {
+        let create = r"CREATE TABLE db.`t(` (`a` Int8, `INDEX x` Int8, `b'(` String COMMENT 'x\', CONSTRAINT y CHECK 1', INDEX i a TYPE minmax GRANULARITY 1, INDEX `j j` (a, lower(`b'(`)) TYPE set(100) GRANULARITY 1, CONSTRAINT pos CHECK (a > 0) AND (a IN (1, 2)), CONSTRAINT `we ird` CHECK `b'(` != 'z,)', CONSTRAINT asm ASSUME a < 5) ENGINE = MergeTree ORDER BY (a, INDEX)";
+        let elements = table_elements(create);
+        let checks: Vec<_> = elements.iter().filter_map(|e| check_constraint(e)).collect();
+        assert_eq!(
+            checks,
+            [
+                ("pos".to_string(), "(a > 0) AND (a IN (1, 2))".to_string()),
+                ("we ird".to_string(), "`b'(` != 'z,)'".to_string()),
+            ]
+        );
+        let indexes: Vec<_> = elements.iter().filter_map(|e| index(e)).collect();
+        assert_eq!(indexes, [("i".to_string(), "a"), ("j j".to_string(), "a, lower(`b'(`)")]);
+        assert_eq!(table_elements("CREATE VIEW db.v AS SELECT 1"), Vec::<&str>::new());
     }
 }

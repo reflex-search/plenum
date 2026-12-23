@@ -1,5 +1,6 @@
 //! `ClickHouse` engine, over the server's HTTP interface.
 
+mod access;
 mod connect;
 mod error;
 mod explain;
@@ -28,7 +29,9 @@ impl DatabaseEngine for ClickHouseEngine {
     async fn validate_connection(config: &ConnectionConfig) -> Result<ConnectionInfo> {
         require_clickhouse(config)?;
         let session = Session::open(config).await?;
+        let write_access = access::write_access(&session).await;
         Ok(ConnectionInfo {
+            write_access,
             server_info: format!("ClickHouse {}", session.version),
             database_version: session.version,
             connected_database: session.database,

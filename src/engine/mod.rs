@@ -12,6 +12,8 @@ use crate::error::PlenumError;
 use crate::error::Result;
 
 mod connection;
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+mod file_access;
 mod query;
 mod schema;
 
@@ -30,14 +32,17 @@ pub mod duckdb;
 #[cfg(feature = "clickhouse")]
 pub mod clickhouse;
 
-pub use connection::{ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig};
+pub(crate) use connection::Right;
+pub use connection::{
+    ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig, WriteAccess,
+};
 pub use query::{
     apply_byte_budget, Capabilities, ExplainFormat, ExplainPlanNode, QueryResult, TimeOnlyResult,
 };
 pub use schema::{
-    ColumnChange, ColumnInfo, DefinitionChange, ForeignKeyInfo, IndexInfo, IndexSummary,
-    IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, SchemaInfo, TableDiff,
-    TableFields, TableInfo, ViewDiff, ViewInfo,
+    CheckConstraintInfo, ColumnChange, ColumnInfo, DefinitionChange, ForeignKeyInfo, IndexInfo,
+    IndexSummary, IntrospectOperation, IntrospectResult, PrimaryKeyChange, SchemaDiff, SchemaInfo,
+    TableDiff, TableFields, TableInfo, ViewDiff, ViewInfo,
 };
 
 /// A database engine. Every call opens its own connection and closes it before returning.

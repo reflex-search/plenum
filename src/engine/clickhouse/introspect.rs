@@ -1,16 +1,18 @@
 //! Schema introspection.
 
+use std::collections::BTreeMap;
+
 use clickhouse::error::Error;
 use serde_json::Value;
 
 use super::connect::Session;
 use super::error::describe;
-use super::params::escape;
+use super::params::{escape, NULL};
 use super::sql;
-use super::types::split_list;
+use super::types::{check_constraint, enum_values, index, split_list, table_elements};
 use crate::engine::{
-    ColumnInfo, IndexInfo, IndexSummary, IntrospectOperation, IntrospectResult, TableFields,
-    TableInfo, ViewInfo,
+    CheckConstraintInfo, ColumnInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, TableFields, TableInfo, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -36,35 +38,64 @@ pub(super) async fn run(
             "ClickHouse has no schemas inside a database. Use --list-databases instead.",
         )),
         IntrospectOperation::ListTables => {
-            let tables = names(session, sql::TABLES, &[("database", database()?)]).await?;
+            let tables =
+                names(session, sql::TABLE_NAMES, &[("database", Some(database()?))]).await?;
             Ok(IntrospectResult::TableList { tables })
         }
         IntrospectOperation::ListViews => {
-            let views = names(session, sql::VIEWS, &[("database", database()?)]).await?;
-            Ok(IntrospectResult::ViewList { views })
+            let views = views(session, database()?, None).await?;
+            Ok(IntrospectResult::ViewList { views: views.into_iter().map(|v| v.name).collect() })
         }
         IntrospectOperation::ListIndexes { table } => {
-            let indexes = indexes(session, database()?, table.as_deref()).await?;
+            let tables =
+                tables(session, database()?, table.as_deref(), &TableFields::all()).await?;
+            let summaries = |TableInfo { name: table, indexes, .. }: TableInfo| {
+                indexes.into_iter().map(move |IndexInfo { name, columns, unique, partial }| {
+                    IndexSummary { name, table: table.clone(), unique, partial, columns }
+                })
+            };
+            let indexes = tables.into_iter().flat_map(summaries).collect();
             Ok(IntrospectResult::IndexList { indexes })
         }
         IntrospectOperation::TableDetails { name, fields } => {
-            let table = table_details(session, database()?, name, fields).await?;
+            let database = database()?;
+            let found = tables(session, database, Some(name), fields).await?.pop();
+            let table = found.ok_or_else(|| not_found("Table", name, database))?;
             Ok(IntrospectResult::TableDetails { table })
         }
         IntrospectOperation::ViewDetails { name } => {
-            let view = view_details(session, database()?, name).await?;
+            let database = database()?;
+            let found = views(session, database, Some(name)).await?.pop();
+            let view = found.ok_or_else(|| not_found("View", name, database))?;
             Ok(IntrospectResult::ViewDetails { view })
         }
+        IntrospectOperation::DescribeSchema => Ok(IntrospectResult::SchemaDetails {
+            tables: tables(session, database()?, None, &TableFields::all()).await?,
+            views: views(session, database()?, None).await?,
+        }),
     }
+}
+
+fn not_found(kind: &str, name: &str, database: &str) -> PlenumError {
+    PlenumError::invalid_input(format!("{kind} '{name}' not found in database '{database}'"))
+}
+
+/// The parameters of a query for one table or view, or for every one when `name` is `None`.
+const fn one_or_all<'a>(
+    database: &'a str,
+    name: Option<&'a str>,
+) -> [(&'static str, Option<&'a str>); 2] {
+    [("database", Some(database)), ("name", name)]
 }
 
 async fn query<const WIDTH: usize>(
     session: &Session,
     sql: &str,
-    params: &[(&str, &str)],
+    params: &[(&str, Option<&str>)],
 ) -> Result<Vec<[Value; WIDTH]>> {
+    let text = |value: Option<&str>| value.map_or_else(|| NULL.to_string(), escape);
     let params: Vec<_> =
-        params.iter().map(|(name, value)| ((*name).to_string(), escape(value))).collect();
+        params.iter().map(|(name, value)| ((*name).to_string(), text(*value))).collect();
     let failed = |e: Error| {
         PlenumError::engine_error("clickhouse", format!("Failed to introspect: {}", describe(&e)))
     };
@@ -78,7 +109,11 @@ async fn query<const WIDTH: usize>(
     Ok(rows)
 }
 
-async fn names(session: &Session, sql: &str, params: &[(&str, &str)]) -> Result<Vec<String>> {
+pub(super) async fn names(
+    session: &Session,
+    sql: &str,
+    params: &[(&str, Option<&str>)],
+) -> Result<Vec<String>> {
     Ok(query(session, sql, params).await?.iter().map(|[name]| text(name)).collect())
 }
 
@@ -95,78 +130,86 @@ fn key_parts(key: &str) -> Vec<String> {
     split_list(key).into_iter().map(|part| part.trim_matches('`').to_string()).collect()
 }
 
-/// Data-skipping indexes never enforce that values are unique.
-async fn indexes(
-    session: &Session,
-    database: &str,
-    table: Option<&str>,
-) -> Result<Vec<IndexSummary>> {
-    let params = [("database", database), ("table", table.unwrap_or_default())];
-    let rows = query(session, sql::INDEXES, &params).await?;
-    let summary = |[name, table, expression]: &[Value; 3]| IndexSummary {
-        name: text(name),
-        table: text(table),
-        unique: false,
-        columns: key_parts(&text(expression)),
-    };
-    Ok(rows.iter().map(summary).collect())
+/// Data-skipping indexes never enforce that values are unique, and cover every row.
+fn index_info(element: &str) -> Option<IndexInfo> {
+    let (name, expression) = index(element)?;
+    Some(IndexInfo { name, columns: key_parts(expression), unique: false, partial: false })
 }
 
-async fn table_details(
+/// One table, or every table when `name` is `None`.
+async fn tables(
     session: &Session,
     database: &str,
-    name: &str,
+    name: Option<&str>,
     fields: &TableFields,
-) -> Result<TableInfo> {
-    let rows = query(session, sql::TABLE_META, &[("database", database), ("table", name)]).await?;
-    let [primary_key, comment, row_estimate] = rows.first().ok_or_else(|| {
-        PlenumError::invalid_input(format!("Table '{name}' not found in database '{database}'"))
-    })?;
-    let primary_key = Some(key_parts(&text(primary_key)));
-    let indexes =
-        if fields.indexes { indexes(session, database, Some(name)).await? } else { Vec::new() };
-    Ok(TableInfo {
-        name: name.to_string(),
-        schema: Some(database.to_string()),
-        columns: if fields.columns { columns(session, database, name).await? } else { Vec::new() },
-        primary_key: primary_key.filter(|key| fields.primary_key && !key.is_empty()),
-        foreign_keys: Vec::new(),
-        indexes: indexes
-            .into_iter()
-            .map(|index| IndexInfo {
-                name: index.name,
-                columns: index.columns,
-                unique: index.unique,
-            })
-            .collect(),
-        comment: optional_text(comment),
-        row_estimate: row_estimate.as_i64(),
-    })
-}
-
-async fn view_details(session: &Session, database: &str, name: &str) -> Result<ViewInfo> {
-    let params = [("database", database), ("table", name)];
-    let definitions = names(session, sql::VIEW_DEFINITION, &params).await?;
-    let definition = definitions.into_iter().next().ok_or_else(|| {
-        PlenumError::invalid_input(format!("View '{name}' not found in database '{database}'"))
-    })?;
-    Ok(ViewInfo {
-        name: name.to_string(),
-        definition: Some(definition),
-        columns: columns(session, database, name).await?,
-        schema: Some(database.to_string()),
-    })
-}
-
-async fn columns(session: &Session, database: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-    let params = [("database", database), ("table", table)];
-    let rows = query(session, sql::COLUMNS, &params).await?;
-    let column = |[name, data_type, nullable, default, comment]: &[Value; 5]| ColumnInfo {
-        name: text(name),
-        data_type: text(data_type),
-        nullable: nullable.as_i64() == Some(1),
-        default: optional_text(default),
-        comment: optional_text(comment),
+) -> Result<Vec<TableInfo>> {
+    let rows = query(session, sql::TABLES, &one_or_all(database, name)).await?;
+    let mut columns =
+        if fields.columns { columns(session, database, name).await? } else { BTreeMap::new() };
+    let table = |[name, comment, row_estimate, primary_key, create]: &[Value; 5]| {
+        let name = text(name);
+        let create = text(create);
+        let elements = table_elements(&create);
+        let checks = elements.iter().filter(|_| fields.check_constraints);
+        let indexes = elements.iter().filter(|_| fields.indexes);
+        let primary_key = Some(key_parts(&text(primary_key)));
+        TableInfo {
+            schema: Some(database.to_string()),
+            columns: columns.remove(&name).unwrap_or_default(),
+            primary_key: primary_key.filter(|key| fields.primary_key && !key.is_empty()),
+            foreign_keys: Vec::new(),
+            indexes: indexes.filter_map(|element| index_info(element)).collect(),
+            check_constraints: checks
+                .filter_map(|element| check_constraint(element))
+                .map(|(name, expression)| CheckConstraintInfo { name, expression })
+                .collect(),
+            comment: optional_text(comment),
+            row_estimate: row_estimate.as_i64(),
+            name,
+        }
     };
-    Ok(rows.iter().map(column).collect())
+    Ok(rows.iter().map(table).collect())
+}
+
+/// One view, or every view when `name` is `None`.
+async fn views(session: &Session, database: &str, name: Option<&str>) -> Result<Vec<ViewInfo>> {
+    let rows = query(session, sql::VIEWS, &one_or_all(database, name)).await?;
+    let mut columns = columns(session, database, name).await?;
+    let view = |[name, definition, materialized]: &[Value; 3]| {
+        let name = text(name);
+        ViewInfo {
+            schema: Some(database.to_string()),
+            definition: optional_text(definition),
+            materialized: materialized.as_i64() == Some(1),
+            columns: columns.remove(&name).unwrap_or_default(),
+            name,
+        }
+    };
+    Ok(rows.iter().map(view).collect())
+}
+
+/// The columns of one table or view, or of every one when `name` is `None`, by table.
+async fn columns(
+    session: &Session,
+    database: &str,
+    name: Option<&str>,
+) -> Result<BTreeMap<String, Vec<ColumnInfo>>> {
+    let mut columns: BTreeMap<String, Vec<ColumnInfo>> = BTreeMap::new();
+    for [table, name, data_type, nullable, kind, expression, comment] in
+        &query::<7>(session, sql::COLUMNS, &one_or_all(database, name)).await?
+    {
+        let data_type = text(data_type);
+        let generated = matches!(kind.as_str(), Some("MATERIALIZED" | "ALIAS"));
+        let expression = optional_text(expression).filter(|expression| !expression.is_empty());
+        columns.entry(text(table)).or_default().push(ColumnInfo {
+            name: text(name),
+            enum_values: enum_values(&data_type),
+            data_type,
+            nullable: nullable.as_i64() == Some(1),
+            default: expression.clone().filter(|_| !generated),
+            generated: expression.filter(|_| generated),
+            comment: optional_text(comment),
+        });
+    }
+    Ok(columns)
 }

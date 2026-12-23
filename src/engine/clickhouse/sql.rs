@@ -7,7 +7,7 @@ pub(super) const SERVER_INFO: &str =
 pub(super) const DATABASES: &str = "SELECT name FROM system.databases ORDER BY name";
 
 /// Leaves out the hidden tables that hold the rows of materialized views.
-pub(super) const TABLES: &str = "
+pub(super) const TABLE_NAMES: &str = "
     SELECT name
     FROM system.tables
     WHERE database = {database:String} AND NOT is_temporary
@@ -15,43 +15,47 @@ pub(super) const TABLES: &str = "
     AND NOT startsWith(name, '.inner')
     ORDER BY name";
 
+/// Every table like [`TABLE_NAMES`] when `name` is `NULL`. A view is found by its name only. The
+/// row count is `NULL` when the table engine does not keep one.
+pub(super) const TABLES: &str = "
+    SELECT name, nullIf(comment, ''), toInt64(total_rows), primary_key, create_table_query
+    FROM system.tables
+    WHERE database = {database:String} AND NOT is_temporary
+    AND if({name:Nullable(String)} IS NULL,
+           engine NOT IN ('View', 'MaterializedView', 'LiveView', 'WindowView')
+           AND NOT startsWith(name, '.inner'),
+           name = {name:Nullable(String)})
+    ORDER BY name";
+
+/// Every view when `name` is `NULL`.
 pub(super) const VIEWS: &str = "
-    SELECT name
+    SELECT name, nullIf(as_select, ''), engine = 'MaterializedView'
     FROM system.tables
     WHERE database = {database:String} AND NOT is_temporary
     AND engine IN ('View', 'MaterializedView', 'LiveView', 'WindowView')
+    AND ({name:Nullable(String)} IS NULL OR name = {name:Nullable(String)})
     ORDER BY name";
 
-/// Data-skipping indexes. An empty `table` means every table.
-pub(super) const INDEXES: &str = "
-    SELECT name, table, expr
-    FROM system.data_skipping_indices
-    WHERE database = {database:String} AND ({table:String} = '' OR table = {table:String})
-    ORDER BY table, name";
-
-pub(super) const VIEW_DEFINITION: &str = "
-    SELECT as_select
-    FROM system.tables
-    WHERE database = {database:String} AND name = {table:String}
-    AND engine IN ('View', 'MaterializedView', 'LiveView', 'WindowView')";
-
-/// The default is `NULL` for a computed column, whose expression is not a default.
+/// Of every table and view when `name` is `NULL`.
 pub(super) const COLUMNS: &str = "
     SELECT
+        table,
         name,
         type,
-        match(type, '^(Nullable|LowCardinality\\\\(Nullable|Variant|Dynamic)'),
-        if(default_kind = 'DEFAULT', default_expression, NULL),
+        match(type, '^(Nullable|LowCardinality.Nullable|Variant|Dynamic)'),
+        default_kind,
+        default_expression,
         nullIf(comment, '')
     FROM system.columns
-    WHERE database = {database:String} AND table = {table:String}
-    ORDER BY position";
+    WHERE database = {database:String}
+    AND ({name:Nullable(String)} IS NULL OR table = {name:Nullable(String)})
+    ORDER BY table, position";
 
-/// The row count is `NULL` when the table engine does not keep one.
-pub(super) const TABLE_META: &str = "
-    SELECT primary_key, nullIf(comment, ''), toInt64(total_rows)
-    FROM system.tables
-    WHERE database = {database:String} AND name = {table:String}";
+/// What the user holds itself, with the roles it was given.
+pub(super) const GRANTS: &str = "SHOW GRANTS";
+
+/// What the user holds itself and through every role, also one that is not active.
+pub(super) const GRANTS_WITH_ROLES: &str = "SHOW GRANTS FINAL";
 
 pub(super) fn explain_json(statement: &str) -> String {
     format!("EXPLAIN PLAN json = 1, description = 1 {statement}")

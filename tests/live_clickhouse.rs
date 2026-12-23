@@ -228,7 +228,7 @@ fn clickhouse_values_of_types_that_need_no_table_are_exact() {
         ("[(1, 'a')]::Array(Tuple(n UInt8, s String))", json!([{"n": 1, "s": "a"}])),
         ("map(1, map('a', toDecimal32(1, 1)))", json!({"1": {"a": "1.0"}})),
         ("tuple()", json!([])),
-        ("sumState(toUInt8(1))::String = ''", json!(false)),
+        ("sumState(toUInt8(1))::String = ''", json!(0)),
         ("'__exception__'", json!("__exception__")),
     ] {
         assert_eq!(rows(&format!("SELECT {expression}"), &[]), json!([[expected]]), "{expression}");
@@ -477,15 +477,30 @@ fn clickhouse_introspection_describes_tables() {
                     "name": "email", "data_type": "Nullable(String)", "nullable": true,
                     "comment": "where invoices go"
                 },
-                { "name": "name_len", "data_type": "UInt64", "nullable": false, "comment": null }
+                {
+                    "name": "name_len", "data_type": "UInt64", "nullable": false,
+                    "generated": "length(name)", "comment": null
+                },
+                {
+                    "name": "initial", "data_type": "String", "nullable": false,
+                    "generated": "substring(name, 1, 1)", "comment": null
+                }
             ],
             "primary_key": ["id"],
             "indexes": [{ "name": "idx_customers_email", "columns": ["email"], "unique": false }],
+            "check_constraints": [
+                { "name": "customers_have_a_name", "expression": "(name != '') AND (id > 0)" }
+            ],
             "comment": "people who buy",
             "row_estimate": 2
         })
     );
     let orders = introspect(&["--table", "orders"]);
+    let types = introspect(&["--table", "type_matrix"]);
+    let columns = types["data"]["table"]["columns"].as_array().unwrap();
+    let with_values: Vec<_> = columns.iter().filter(|c| c.get("enum_values").is_some()).collect();
+    assert_eq!(with_values.len(), 1, "{with_values:?}");
+    assert_eq!(with_values[0]["enum_values"], json!(["red", "green"]));
     assert_eq!(orders["data"]["table"]["primary_key"], json!(["customer_id", "toDate(placed_at)"]));
     assert_error(&introspect(&["--table", "nope"]), "INVALID_INPUT", "'nope' not found");
     assert_error(&introspect(&["--table", "it's\\"]), "INVALID_INPUT", "not found");
@@ -500,7 +515,62 @@ fn clickhouse_introspection_describes_views() {
     assert_eq!(view["data"]["view"]["columns"][0]["name"], "customer_id");
     let materialized = introspect(&["--view", "mv_order_counts"]);
     assert_eq!(materialized["data"]["view"]["columns"][1]["name"], "orders");
+    assert_eq!(materialized["data"]["view"]["materialized"], true);
+    assert_ne!(view["data"]["view"]["materialized"], true);
     assert_error(&introspect(&["--view", "customers"]), "INVALID_INPUT", "not found");
+}
+
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_a_whole_database_is_described_like_its_parts() {
+    let login = "plenum_ro1:plenum_pw";
+    let run = |extra: &[&str]| plenum(&[&["introspect", "--dsn", &dsn_as(login)], extra].concat());
+    let whole = run(&["--describe-schema"]);
+    let parts = |list: &str, operation: &str| {
+        let names = run(&[&format!("--list-{list}s")])["data"][format!("{list}s")].clone();
+        let one = |name: &Value| run(&[operation, name.as_str().unwrap()])["data"][list].clone();
+        names.as_array().expect("names").iter().map(one).collect::<Vec<_>>()
+    };
+    assert_eq!(whole["data"]["tables"], json!(parts("table", "--table")), "{whole}");
+    assert_eq!(whole["data"]["views"], json!(parts("view", "--view")), "{whole}");
+    assert!(whole.to_string().contains("customers_have_a_name"), "{whole}");
+}
+
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_the_connection_test_reports_rights_to_write() {
+    let access = |login: &str| {
+        let dsn = dsn_as(login);
+        let (_, address) = dsn.split_once('@').unwrap();
+        let (host, port) = address.split_once('/').unwrap().0.split_once(':').unwrap();
+        let envelope = plenum(&[
+            "connect",
+            "--engine",
+            "clickhouse",
+            "--host",
+            host,
+            "--port",
+            port,
+            "--user",
+            login.split_once(':').unwrap().0,
+            "--password",
+            PASSWORD,
+            "--database",
+            "plenum_test",
+            "--test",
+        ]);
+        envelope["data"]["write_access"].clone()
+    };
+    for login in ["plenum_ro1:plenum_pw", "plenum_ro2:plenum_pw"] {
+        assert_eq!(access(login), json!({ "can_write": false, "reasons": [] }), "{login}");
+    }
+    assert_eq!(
+        access("plenum_by_role:plenum_pw"),
+        json!({ "can_write": true, "reasons": ["INSERT on plenum_test.orders"] })
+    );
+    let owner = access("plenum:plenum_pw");
+    assert_eq!(owner["can_write"], true);
+    assert!(owner["reasons"].to_string().contains("BACKUP on *.*"), "{owner}");
 }
 
 #[test]

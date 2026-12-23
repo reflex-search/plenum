@@ -135,7 +135,7 @@ Manage database connection configurations (interactive or non-interactive).
 | `--ssl-ca <PATH>` | — | PEM CA certificate for TLS verification (required for `verify-ca`/`verify-full`) |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
-| `--test` | — | Test connection liveness and return server metadata without saving config |
+| `--test` | — | Test connection liveness and return server metadata, including whether the database user could write, without saving config |
 
 #### Examples
 
@@ -178,6 +178,14 @@ plenum connect --name events --engine clickhouse --host ch.example.com \
 plenum connect --engine postgres --host localhost --user dev \
   --password-env DEV_DB_PASSWORD --database mydb --test
 ```
+
+A test reports whether the database user could write if it did not go through Plenum:
+
+```json
+"write_access": { "can_write": true, "reasons": ["CREATE on schema public", "INSERT on public.orders"] }
+```
+
+`can_write` is `true` when the user holds any right to change data, schema or the server, `false` when every right that is checked is absent, and `null` when it cannot be determined; `reasons` then says why. The list is sorted and holds at most 20 entries, followed by `and N more`. For SQLite and DuckDB it reports whether the process can open the file for writing. Nothing is refused because of this report. [SECURITY.md](SECURITY.md#use-a-database-user-that-cannot-write) says what to do about it and what it leaves out.
 
 Connection configurations are stored:
 - **Local**: `.plenum/config.json` (team-shareable, per-project)
@@ -247,14 +255,15 @@ Give exactly one operation.
 |------|---------|-------------|
 | `--list-databases` | — | List all databases (requires a wildcard/no-database connection) |
 | `--list-schemas` | — | List all schemas (PostgreSQL/DuckDB) |
-| `--list-tables` | — | List all table names |
-| `--list-views` | — | List all view names |
+| `--list-tables` | — | List all table names. On PostgreSQL that includes partitioned tables, their partitions and foreign tables |
+| `--list-views` | — | List all view names, materialized views included |
 | `--list-indexes [TABLE]` | — | List all indexes, optionally filtered to a single table |
+| `--describe-schema` | — | Return full details for every table and view of the schema in one call, view definitions included. The output can be large: list the names first when you do not know the schema |
 | `--table <TABLE>` | — | Return full details for a specific table |
 | `--view <VIEW>` | — | Return details for a specific view |
 | `--target-database <DB>` | — | Switch to a different database before introspecting |
 | `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB/ClickHouse) |
-| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys) |
+| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys, check constraints, view definitions) |
 | `--diff-against-project-path <PATH>` | current project | Project path for the `--diff-against` connection (for cross-project comparison) |
 
 #### Detail flags (apply when using `--table`)
@@ -265,6 +274,16 @@ Give exactly one operation.
 | `--primary-key <true\|false>` | `true` | Include primary key details |
 | `--foreign-keys <true\|false>` | `true` | Include foreign key details |
 | `--indexes <true\|false>` | `true` | Include index details |
+| `--check-constraints <true\|false>` | `true` | Include check constraints |
+
+Each column has the engine's own full type in `data_type`, such as `character varying(255)` or `int unsigned`. `enum_values` and `generated` appear only on enum and generated columns.
+
+Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell is not guessed:
+
+- SQLite and DuckDB store no name for some constraints. Plenum then makes one up from the table name, such as `check_users_0`.
+- MySQL and SQLite indexes on an expression list only their plain columns.
+- MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
+- MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
 
 #### Examples
 
@@ -293,7 +312,10 @@ plenum introspect --name prod --list-views
 # List indexes for a specific table
 plenum introspect --name prod --list-indexes users
 
-# Get full details for a table (columns, PKs, FKs, indexes)
+# Get full details for every table and view in one call
+plenum introspect --name prod --describe-schema
+
+# Get full details for a table (columns, PKs, FKs, indexes, checks)
 plenum introspect --name prod --table users
 
 # Get table details without indexes
@@ -445,6 +467,37 @@ plenum mcp --project-path /abs/path/to/project --name prod  # pin to a named con
 plenum mcp --dsn-env DATABASE_URL                        # read DSN from a named env var
 ```
 
+### Recommended for agents: one locked connection with ceilings
+
+```json
+{
+  "mcpServers": {
+    "plenum": {
+      "command": "plenum",
+      "args": [
+        "mcp", "--project-path", "/abs/path/to/your/project", "--name", "dev", "--locked",
+        "--max-rows", "1000", "--max-bytes", "200000", "--timeout-ms", "30000"
+      ]
+    }
+  }
+}
+```
+
+Without `--locked`, the binding is only a default: a tool call can name another connection, server or file. With it, the agent can use only the bound connection.
+
+| Flag | Effect |
+|------|--------|
+| `--locked` | Every argument that chooses, describes or saves a connection fails with `CAPABILITY_VIOLATION` and is absent from the tool schemas. `connect` only tests the bound connection. Needs `--project-path` with `--name`, or `--dsn-env`. `target_database` stays available only if the bound connection's database is `*`. DuckDB opens with no access to other files or URLs. |
+| `--max-rows N` | A `query` call that omits `max_rows` gets `N`. One that asks for more fails with `INVALID_INPUT`. |
+| `--max-bytes N` | The same for `max_bytes`. |
+| `--timeout-ms N` | The same for `timeout_ms`. |
+
+The ceilings work with or without `--locked`. [SECURITY.md](SECURITY.md#what---locked-does-not-stop) states what the lock does not stop. In short: if the agent can edit the project's files, use `--dsn-env`, because a config file it can edit can redirect the connection.
+
+The server speaks MCP `2026-07-28`, and the older `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` for clients that send `initialize`.
+
+If the flags do not fit together, the server does not start and prints a JSON error envelope on stderr.
+
 ### cwd-Coupling Warning
 
 When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connection resolution falls back to the server process's working directory. MCP clients (Claude Desktop, editors, daemons) launch `plenum mcp` from arbitrary directories — often not your project root. The result is a failed resolution, not a wrong connection: the tool call fails with a structured error that names the missing flag to add.
@@ -466,9 +519,9 @@ When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connec
 
 ### MCP tools
 
-Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and take precedence over the binding set at server start. An unknown argument is an error.
+Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and, unless the server is `--locked`, take precedence over the binding set at server start. An unknown argument is an error.
 
-A failed call returns JSON-RPC error `-32603` with Plenum's code in `error.data.code`, for example `CAPABILITY_VIOLATION`.
+A failed call returns a tool result with `isError: true`. Its text is JSON with Plenum's `code` and `message`, for example `{"code": "CAPABILITY_VIOLATION", "message": "..."}`. JSON-RPC errors are only for malformed requests, unknown methods and unknown tools.
 
 #### `connect` tool
 
@@ -486,6 +539,8 @@ Validates and persists a database connection **by credential reference**. Inline
 | `name` | Connection name (defaults to `"default"`) |
 
 At most one credential-reference source (`password_env` or the keychain pair) may be supplied per call.
+
+Without `save`, the tool tests the connection and returns the same data as `plenum connect --test`, including `write_access`.
 
 `password_command` is rejected on every MCP tool because it executes a shell command. Accepting it from tool arguments would let an agent run arbitrary commands on the host. Use `--password-command` from the CLI (`plenum connect`) instead — a human types it there.
 

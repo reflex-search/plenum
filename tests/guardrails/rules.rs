@@ -29,6 +29,7 @@ const EFFECT_OWNERS: &[(&str, &[&str])] = &[
             "src/output.rs",
             "src/mcp",
             "src/bin/",
+            "src/engine/file_access.rs",
         ],
     ),
     ("disallowed_types", &[]),

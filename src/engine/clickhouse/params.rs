@@ -9,6 +9,9 @@ use super::types::{split_field, split_type};
 use crate::capability::Placeholder;
 use crate::error::{PlenumError, Result};
 
+/// How the server reads a missing value that is not inside another one.
+pub(super) const NULL: &str = "\\N";
+
 /// The name and text of each parameter.
 pub(super) fn bind(
     placeholders: &[Placeholder],
@@ -54,7 +57,7 @@ pub(super) fn escape(text: &str) -> String {
 fn write_value(value: &Value, data_type: &str, inside: bool) -> Option<String> {
     let (head, arguments) = split_type(data_type);
     match (head, value) {
-        ("Nullable", Value::Null) => Some(if inside { "NULL" } else { "\\N" }.to_string()),
+        ("Nullable", Value::Null) => Some(if inside { "NULL" } else { NULL }.to_string()),
         ("Nullable" | "LowCardinality", _) => write_value(value, arguments.first()?, inside),
         ("Array", Value::Array(items)) => {
             let element = arguments.first()?;

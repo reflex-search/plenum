@@ -9,8 +9,8 @@ use super::error::engine_error;
 use super::sql;
 use super::values::column;
 use crate::engine::{
-    ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation, IntrospectResult,
-    TableFields, TableInfo, ViewInfo,
+    CheckConstraintInfo, ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, TableFields, TableInfo, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -29,13 +29,14 @@ pub(super) async fn run(
         IntrospectOperation::ListTables => {
             let schema = target_schema(client, schema).await?;
             let action = format!("list tables in schema '{schema}'");
-            let tables = names(client, sql::TABLES, &[&schema], &action).await?;
+            let tables = names(client, sql::TABLES, &[&schema, &None::<&str>], &action).await?;
             Ok(IntrospectResult::TableList { tables })
         }
         IntrospectOperation::ListViews => {
             let schema = target_schema(client, schema).await?;
             let action = format!("list views in schema '{schema}'");
-            let views = names(client, sql::VIEWS, &[&schema], &action).await?;
+            let params: [&(dyn ToSql + Sync); 3] = [&schema, &None::<&str>, &false];
+            let views = names(client, sql::VIEWS, &params, &action).await?;
             Ok(IntrospectResult::ViewList { views })
         }
         IntrospectOperation::ListIndexes { table } => {
@@ -45,13 +46,27 @@ pub(super) async fn run(
         }
         IntrospectOperation::TableDetails { name, fields } => {
             let schema = target_schema(client, schema).await?;
-            let table = table_details(client, schema, name, fields).await?;
+            let table =
+                tables(client, &schema, Some(name), fields).await?.pop().ok_or_else(|| {
+                    PlenumError::invalid_input(format!(
+                        "Table '{name}' not found in schema '{schema}'"
+                    ))
+                })?;
             Ok(IntrospectResult::TableDetails { table })
         }
         IntrospectOperation::ViewDetails { name } => {
             let schema = target_schema(client, schema).await?;
-            let view = view_details(client, schema, name).await?;
+            let view = views(client, &schema, Some(name)).await?.pop().ok_or_else(|| {
+                PlenumError::invalid_input(format!("View '{name}' not found in schema '{schema}'"))
+            })?;
             Ok(IntrospectResult::ViewDetails { view })
+        }
+        IntrospectOperation::DescribeSchema => {
+            let schema = target_schema(client, schema).await?;
+            Ok(IntrospectResult::SchemaDetails {
+                tables: tables(client, &schema, None, &TableFields::all()).await?,
+                views: views(client, &schema, None).await?,
+            })
         }
     }
 }
@@ -90,150 +105,129 @@ pub(super) async fn target_schema(client: &Client, schema: Option<&str>) -> Resu
     })
 }
 
-/// Skips primary keys, which table details report on their own.
-async fn indexes(client: &Client, schema: &str, table: Option<&str>) -> Result<Vec<IndexSummary>> {
-    let action = format!("list indexes in schema '{schema}'");
-    let rows = query(client, sql::INDEXES, &[&schema, &table], &action).await?;
-    let mut indexes = Vec::new();
-    for row in &rows {
-        let name: String = column(row, 0, "index name")?;
-        if name.ends_with("_pkey") {
-            continue;
-        }
-        let definition: String = column(row, 2, "index definition")?;
-        indexes.push(IndexSummary {
-            name,
-            table: column(row, 1, "table name")?,
-            unique: definition.contains("UNIQUE INDEX"),
-            columns: index_columns(&definition),
-        });
-    }
-    Ok(indexes)
-}
-
-/// The last parenthesized list of a `pg_indexes.indexdef`.
-pub(super) fn index_columns(definition: &str) -> Vec<String> {
-    let list = definition.rsplit_once('(').and_then(|(_, rest)| rest.rsplit_once(')'));
-    list.map(|(columns, _)| columns.split(',').map(|c| c.trim().to_string()).collect())
-        .unwrap_or_default()
-}
-
-async fn table_details(
+/// One table, or every table when `table` is `None`.
+async fn tables(
     client: &Client,
-    schema: String,
-    name: &str,
+    schema: &str,
+    table: Option<&str>,
     fields: &TableFields,
-) -> Result<TableInfo> {
-    let exists = client
-        .query_one(sql::TABLE_EXISTS, &[&schema, &name])
-        .await
-        .map_err(|e| engine_error("check table existence", &e))?;
-    if !column::<bool>(&exists, 0, "table existence")? {
-        return Err(PlenumError::invalid_input(format!(
-            "Table '{name}' not found in schema '{schema}'"
-        )));
-    }
-
-    let columns = if fields.columns { columns(client, &schema, name).await? } else { Vec::new() };
-    let primary_key =
-        if fields.primary_key { primary_key(client, &schema, name).await? } else { None };
-    let foreign_keys =
-        if fields.foreign_keys { foreign_keys(client, &schema, name).await? } else { Vec::new() };
-    let indexes = if fields.indexes {
-        indexes(client, &schema, Some(name))
-            .await?
-            .into_iter()
-            .map(|index| IndexInfo {
-                name: index.name,
-                columns: index.columns,
-                unique: index.unique,
+) -> Result<Vec<TableInfo>> {
+    let action = format!("query tables in schema '{schema}'");
+    let rows = query(client, sql::TABLES, &[&schema, &table], &action).await?;
+    let scope = (schema, table);
+    let mut columns = by_table(client, sql::COLUMNS, scope, fields.columns, column_info).await?;
+    let mut primary_keys = by_table(client, sql::PRIMARY_KEYS, scope, fields.primary_key, |row| {
+        column(row, 1, "primary key columns")
+    })
+    .await?;
+    let mut foreign_keys =
+        by_table(client, sql::FOREIGN_KEYS, scope, fields.foreign_keys, foreign_key).await?;
+    let mut indexes = by_table(client, sql::INDEXES, scope, fields.indexes, index).await?;
+    let mut checks =
+        by_table(client, sql::CHECK_CONSTRAINTS, scope, fields.check_constraints, |row| {
+            Ok(CheckConstraintInfo {
+                name: column(row, 1, "constraint name")?,
+                expression: column(row, 2, "check expression")?,
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let (comment, row_estimate) = table_meta(client, &schema, name).await?;
-
-    Ok(TableInfo {
-        name: name.to_string(),
-        schema: Some(schema),
-        columns,
-        primary_key,
-        foreign_keys,
-        indexes,
-        comment,
-        row_estimate,
-    })
-}
-
-async fn view_details(client: &Client, schema: String, name: &str) -> Result<ViewInfo> {
-    let row = client
-        .query_opt(sql::VIEW_DEFINITION, &[&schema, &name])
-        .await
-        .map_err(|e| engine_error("query view definition", &e))?
-        .ok_or_else(|| {
-            PlenumError::invalid_input(format!("View '{name}' not found in schema '{schema}'"))
-        })?;
-    Ok(ViewInfo {
-        name: name.to_string(),
-        definition: column(&row, 0, "view definition")?,
-        columns: columns(client, &schema, name).await?,
-        schema: Some(schema),
-    })
-}
-
-async fn columns(client: &Client, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-    let action = format!("query columns for {schema}.{table}");
-    query(client, sql::COLUMNS, &[&schema, &table], &action)
-        .await?
-        .iter()
+        })
+        .await?;
+    rows.iter()
         .map(|row| {
-            Ok(ColumnInfo {
-                name: column(row, 0, "column name")?,
-                data_type: column(row, 1, "data type")?,
-                nullable: column::<&str>(row, 2, "nullable status")? == "YES",
-                default: column(row, 3, "column default")?,
-                comment: column(row, 4, "column comment")?,
+            let name: String = column(row, 0, "table name")?;
+            let estimate: i64 = column(row, 2, "row estimate")?;
+            Ok(TableInfo {
+                schema: Some(schema.to_string()),
+                columns: columns.remove(&name).unwrap_or_default(),
+                primary_key: primary_keys.remove(&name).and_then(|mut keys| keys.pop()),
+                foreign_keys: foreign_keys.remove(&name).unwrap_or_default(),
+                indexes: indexes.remove(&name).unwrap_or_default(),
+                check_constraints: checks.remove(&name).unwrap_or_default(),
+                comment: column(row, 1, "table comment")?,
+                row_estimate: Some(estimate).filter(|rows| *rows >= 0),
+                name,
             })
         })
         .collect()
 }
 
-async fn table_meta(
+/// One view, or every view when `view` is `None`.
+async fn views(client: &Client, schema: &str, view: Option<&str>) -> Result<Vec<ViewInfo>> {
+    let action = format!("query views in schema '{schema}'");
+    let rows = query(client, sql::VIEWS, &[&schema, &view, &true], &action).await?;
+    let mut columns = by_table(client, sql::COLUMNS, (schema, view), true, column_info).await?;
+    rows.iter()
+        .map(|row| {
+            let name: String = column(row, 0, "view name")?;
+            Ok(ViewInfo {
+                schema: Some(schema.to_string()),
+                definition: column(row, 2, "view definition")?,
+                materialized: column(row, 1, "view kind")?,
+                columns: columns.remove(&name).unwrap_or_default(),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// The rows of a query for one table or all, grouped by the table name in the first column.
+/// Nothing when the part is not `wanted`.
+async fn by_table<T>(
     client: &Client,
-    schema: &str,
-    table: &str,
-) -> Result<(Option<String>, Option<i64>)> {
-    let row = client
-        .query_opt(sql::TABLE_META, &[&schema, &table])
-        .await
-        .map_err(|e| engine_error(&format!("query table metadata for {schema}.{table}"), &e))?;
-    let Some(row) = row else { return Ok((None, None)) };
-    let estimate: Option<i64> = column(&row, 1, "row estimate")?;
-    Ok((column(&row, 0, "table comment")?, estimate.filter(|rows| *rows >= 0)))
-}
-
-async fn primary_key(client: &Client, schema: &str, table: &str) -> Result<Option<Vec<String>>> {
-    let action = format!("query primary key for {schema}.{table}");
-    let columns = names(client, sql::PRIMARY_KEY, &[&schema, &table], &action).await?;
-    Ok(if columns.is_empty() { None } else { Some(columns) })
-}
-
-async fn foreign_keys(client: &Client, schema: &str, table: &str) -> Result<Vec<ForeignKeyInfo>> {
-    let action = format!("query foreign keys for {schema}.{table}");
-    let rows = query(client, sql::FOREIGN_KEYS, &[&schema, &table], &action).await?;
-    let mut keys: BTreeMap<String, ForeignKeyInfo> = BTreeMap::new();
-    for row in &rows {
-        let name: String = column(row, 0, "constraint name")?;
-        let referenced_table: String = column(row, 2, "referenced table")?;
-        let key = keys.entry(name.clone()).or_insert_with(|| ForeignKeyInfo {
-            name,
-            columns: Vec::new(),
-            referenced_table,
-            referenced_columns: Vec::new(),
-        });
-        key.columns.push(column(row, 1, "column name")?);
-        key.referenced_columns.push(column(row, 3, "referenced column")?);
+    sql: &str,
+    (schema, table): (&str, Option<&str>),
+    wanted: bool,
+    read: fn(&Row) -> Result<T>,
+) -> Result<BTreeMap<String, Vec<T>>> {
+    let mut groups: BTreeMap<String, Vec<T>> = BTreeMap::new();
+    if wanted {
+        let action = format!("query table details in schema '{schema}'");
+        for row in &query(client, sql, &[&schema, &table], &action).await? {
+            groups.entry(column(row, 0, "table name")?).or_default().push(read(row)?);
+        }
     }
-    Ok(keys.into_values().collect())
+    Ok(groups)
+}
+
+fn column_info(row: &Row) -> Result<ColumnInfo> {
+    Ok(ColumnInfo {
+        name: column(row, 1, "column name")?,
+        data_type: column(row, 2, "data type")?,
+        enum_values: column(row, 3, "enum values")?,
+        nullable: column(row, 4, "nullable status")?,
+        default: column(row, 5, "column default")?,
+        generated: column(row, 6, "generation expression")?,
+        comment: column(row, 7, "column comment")?,
+    })
+}
+
+fn foreign_key(row: &Row) -> Result<ForeignKeyInfo> {
+    Ok(ForeignKeyInfo {
+        name: column(row, 1, "constraint name")?,
+        columns: column(row, 2, "key columns")?,
+        referenced_schema: column(row, 3, "referenced schema")?,
+        referenced_table: column(row, 4, "referenced table")?,
+        referenced_columns: column(row, 5, "referenced columns")?,
+    })
+}
+
+fn index(row: &Row) -> Result<IndexInfo> {
+    Ok(IndexInfo {
+        name: column(row, 1, "index name")?,
+        columns: column(row, 2, "index columns")?,
+        unique: column(row, 3, "unique flag")?,
+        partial: column(row, 4, "partial flag")?,
+    })
+}
+
+async fn indexes(client: &Client, schema: &str, table: Option<&str>) -> Result<Vec<IndexSummary>> {
+    let action = format!("list indexes in schema '{schema}'");
+    query(client, sql::INDEXES, &[&schema, &table], &action)
+        .await?
+        .iter()
+        .map(|row| {
+            let IndexInfo { name, columns, unique, partial } = index(row)?;
+            let table = column(row, 0, "table name")?;
+            Ok(IndexSummary { name, table, unique, partial, columns })
+        })
+        .collect()
 }

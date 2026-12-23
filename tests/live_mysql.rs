@@ -484,28 +484,25 @@ mysql_matrix!(
     introspect_list_tables
 );
 
-/// `--table type_matrix` surfaces exotic column types by name: ENUM, SET,
-/// JSON, and the STORED generated column.
+/// `--table type_matrix` surfaces each column type as the server writes it in DDL.
 fn introspect_type_matrix_columns(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
     let envelope = introspect_table(&home, &dsn, "type_matrix");
 
-    for (column, type_fragment) in [
-        ("c_enum", "enum"),
-        ("c_set", "set"),
+    for (column, data_type) in [
+        ("c_enum", "enum('red','green','blue')"),
+        ("c_set", "set('alpha','beta','gamma')"),
         ("c_json", "json"),
         ("c_generated", "bigint"),
-        ("c_decimal", "decimal"),
-        ("c_varbinary", "varbinary"),
+        ("c_decimal", "decimal(12,4)"),
+        ("c_varchar", "varchar(120)"),
+        ("c_varbinary", "varbinary(16)"),
     ] {
-        let data_type = find_column(&envelope, column)
-            .get("data_type")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("column {column:?} missing data_type: {envelope}"));
-        assert!(
-            data_type.to_lowercase().contains(type_fragment),
-            "column {column:?}: expected data_type containing {type_fragment:?}, got {data_type:?}"
+        assert_eq!(
+            find_column(&envelope, column).get("data_type"),
+            Some(&serde_json::json!(data_type)),
+            "column {column:?}"
         );
     }
 
@@ -521,6 +518,147 @@ mysql_matrix!(
     mysql80_introspect_type_matrix_columns,
     mysql84_introspect_type_matrix_columns,
     introspect_type_matrix_columns
+);
+
+/// Run one introspect operation that must succeed, and return its `data`.
+fn introspect_data(home: &Path, dsn: &str, args: &[&str]) -> Value {
+    let (code, stdout) = run_plenum(home, &[&["introspect", "--dsn", dsn], args].concat());
+    assert_eq!(code, 0, "introspect {args:?} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "introspect")["data"].clone()
+}
+
+/// Lengths, `unsigned`, enum values, checks and expressions arrive as `SHOW CREATE TABLE` prints
+/// them. A `NOT ENFORCED` check promises nothing, so it is left out.
+fn introspect_products_in_full(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    let envelope = introspect_table(&home, &dsn, "products");
+    let table = &envelope["data"]["table"];
+
+    let field = |name: &str, key: &str| find_column(&envelope, name).get(key).cloned();
+    let text = |value: &str| Some(serde_json::json!(value));
+    assert_eq!(field("id", "data_type"), text("int unsigned"));
+    assert_eq!(field("id", "enum_values"), None);
+    assert_eq!(field("size", "data_type"), text(r"enum('s','it''s, big','back\\slash')"));
+    let sizes = serde_json::json!(["s", "it's, big", r"back\slash"]);
+    assert_eq!(field("size", "enum_values"), Some(sizes));
+    assert_eq!(field("size", "default"), text("s"));
+    assert_eq!(field("tags", "enum_values"), Some(serde_json::json!(["new", "sale"])));
+    assert_eq!(field("gross", "generated"), text("(`net` * 2)"));
+    assert_eq!(field("gross", "default"), None);
+    assert_eq!(field("net", "generated"), None);
+    assert_eq!(field("made_at", "default"), text("CURRENT_TIMESTAMP"));
+
+    let shown = query_ok(&home, &dsn, "SHOW CREATE TABLE products");
+    let ddl = shown.pointer("/data/rows/0/1").and_then(Value::as_str).expect("DDL");
+    for (name, key) in [("gross", "generated"), ("label", "generated"), ("slug", "default")] {
+        let expression = field(name, key).expect("expression");
+        let expression = expression.as_str().expect("text");
+        assert!(ddl.contains(&format!("({expression})")), "{expression} is not in {ddl}");
+    }
+    let checks = table["check_constraints"].as_array().expect("check constraints");
+    let names: Vec<_> = checks.iter().map(|check| check["name"].as_str()).collect();
+    assert_eq!(names, [Some("ck_products_code"), Some("ck_products_net")]);
+    for check in checks {
+        let expression = check["expression"].as_str().expect("text");
+        assert!(ddl.contains(&format!("CHECK ({expression})")), "{expression} is not in {ddl}");
+    }
+
+    let index = serde_json::json!(
+        { "name": "products_mixed", "columns": ["net", "slug"], "unique": true }
+    );
+    assert_eq!(table["indexes"], serde_json::json!([index]), "expression parts are left out");
+
+    let args = ["--table", "products", "--check-constraints", "false"];
+    let without = introspect_data(&home, &dsn, &args)["table"].clone();
+    assert_eq!(without.get("check_constraints"), None, "{without}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_products_in_full,
+    mysql84_introspect_products_in_full,
+    introspect_products_in_full
+);
+
+/// `--describe-schema` is `--table` and `--view` for every name in the lists. A user who can only
+/// read sees all of it but the view definitions, which need `SHOW VIEW`.
+fn describe_schema_equals_one_call_per_table(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home(tag);
+    let described = introspect_data(&home, &dsn, &["--describe-schema"]);
+    assert_eq!(described["type"], serde_json::json!("schema_details"));
+
+    let names = |part: &str| -> Vec<Value> {
+        let items = described[part].as_array().expect("array");
+        items.iter().map(|item| item["name"].clone()).collect()
+    };
+    let listed = |flag: &str, key: &str| introspect_data(&home, &dsn, &[flag])[key].clone();
+    assert_eq!(Value::from(names("tables")), listed("--list-tables", "tables"));
+    assert_eq!(Value::from(names("views")), listed("--list-views", "views"));
+
+    let reader =
+        format!("mysql://plenum_reader:plenum_pw@{}:{}/{}", parts.host, parts.port, parts.database);
+    for (part, flag, key) in [("tables", "--table", "table"), ("views", "--view", "view")] {
+        for whole in described[part].as_array().expect("array") {
+            let name = whole["name"].as_str().expect("name");
+            let mut whole = whole.clone();
+            whole["row_estimate"] = Value::Null;
+            let one = |dsn: &str| {
+                let mut one = introspect_data(&home, dsn, &[flag, name])[key].clone();
+                one["row_estimate"] = Value::Null;
+                one
+            };
+            assert_eq!(one(&dsn), whole, "{name}");
+            whole.as_object_mut().expect("object").remove("definition");
+            assert_eq!(one(&reader), whole, "{name} as a reader");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_describe_schema_equals_one_call_per_table,
+    mysql84_describe_schema_equals_one_call_per_table,
+    describe_schema_equals_one_call_per_table
+);
+
+/// A foreign key into another database says which; one in the same database does not.
+fn introspect_foreign_key_names_another_database(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    let args = ["--schema", "plenum_other", "--table", "product_notes"];
+    let key = introspect_data(&home, &dsn, &args)["table"]["foreign_keys"][0].clone();
+    assert_eq!(key["referenced_schema"], serde_json::json!("plenum_test"), "{key}");
+    assert_eq!(key["referenced_table"], serde_json::json!("products"), "{key}");
+    let key =
+        introspect_data(&home, &dsn, &["--table", "orders"])["table"]["foreign_keys"][0].clone();
+    assert_eq!(key.get("referenced_schema"), None, "{key}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_foreign_key_names_another_database,
+    mysql84_introspect_foreign_key_names_another_database,
+    introspect_foreign_key_names_another_database
+);
+
+/// A name that does not exist is an error, not a table without columns.
+fn introspect_missing_names_are_refused(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    for flag in ["--table", "--view"] {
+        let (_, stdout) = run_plenum(&home, &["introspect", "--dsn", &dsn, flag, "gone"]);
+        let envelope = assert_envelope(&stdout, false, "introspect");
+        assert_eq!(envelope["error"]["code"], serde_json::json!("INVALID_INPUT"), "{flag}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_missing_names_are_refused,
+    mysql84_introspect_missing_names_are_refused,
+    introspect_missing_names_are_refused
 );
 
 /// `--table orders`: composite primary key and single-column FK to customers.
@@ -1430,4 +1568,85 @@ mysql_matrix!(
     mysql80_smoke_connect_introspect_select,
     mysql84_smoke_connect_introspect_select,
     smoke_connect_introspect_select
+);
+
+/// `write_access` as `connect --test` reports it for one of the seeded users.
+fn write_access(dsn_var: &str, home: &Path, user: &str) -> Value {
+    let parts = DsnParts { user: user.to_string(), ..parse_dsn(&require_dsn(dsn_var)) };
+    let (code, stdout) = run_plenum(home, &connect_test_args(&parts));
+    assert_eq!(code, 0, "connect --test as {user} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+}
+
+/// The report names exactly the rights that `04_write_access.sql` gives each user, and the
+/// server itself refuses the user that is reported as unable to write.
+#[cfg(feature = "mysql")]
+fn connect_reports_rights_to_write(dsn_var: &str, tag: &str) {
+    use mysql_async::prelude::Queryable;
+
+    let home = scratch_home(tag);
+    for (user, can_write, reasons) in [
+        ("access_reader", Some(false), &[][..]),
+        (
+            "access_member",
+            Some(true),
+            &[
+                "ADMIN OPTION on role access_writers",
+                "BINLOG_ADMIN on *.*",
+                "INSERT on plenum_test.customers",
+                "UPDATE on plenum_test.customers(name)",
+            ],
+        ),
+        ("access_executor", None, &["EXECUTE on function plenum_test.side_effect_write"]),
+        ("plenum", Some(true), &[r"ALL PRIVILEGES on `plenum\_test`.*", "FILE on *.*"]),
+    ] {
+        let expected = serde_json::json!({ "can_write": can_write, "reasons": reasons });
+        assert_eq!(write_access(dsn_var, &home, user), expected, "{user}");
+    }
+
+    let DsnParts { password, host, port, database, .. } = parse_dsn(&require_dsn(dsn_var));
+    let runtime = tokio::runtime::Runtime::new().expect("start runtime");
+    let connect = |user: &str, password: &str| {
+        let dsn = format!("mysql://{user}:{password}@{host}:{port}/{database}");
+        runtime.block_on(mysql_async::Conn::from_url(dsn)).expect("connect")
+    };
+    let mut reader = connect("access_reader", &password);
+    for sql in [
+        "INSERT INTO customers VALUES (99, 'x', 'x')",
+        "UPDATE customers SET name = 'x'",
+        "DELETE FROM orders",
+        "TRUNCATE order_items",
+        "ALTER TABLE customers ADD COLUMN x INT",
+        "CREATE TABLE access_probe (id INT)",
+        "CREATE DATABASE access_probe",
+        "CREATE USER access_probe",
+        "SET GLOBAL read_only = 1",
+        "SET ROLE access_writers",
+        "SELECT side_effect_write('x')",
+        "SELECT 1 INTO OUTFILE '/var/lib/mysql-files/access_probe'",
+    ] {
+        let error = runtime.block_on(reader.query_drop(sql)).expect_err(sql);
+        let mysql_async::Error::Server(error) = error else { panic!("{sql}: {error}") };
+        let is_denied = matches!(error.code, 1044 | 1045 | 1142 | 1227 | 1370 | 3530);
+        assert!(is_denied, "{sql}: {error}");
+    }
+
+    let mut root = connect("root", "plenum_root");
+    let mut set_mandatory = |roles: &str| {
+        let sql = format!("SET GLOBAL mandatory_roles = '{roles}'");
+        runtime.block_on(root.query_drop(sql)).expect("set mandatory roles");
+    };
+    set_mandatory("access_mandatory");
+    let report = write_access(dsn_var, &home, "access_reader");
+    set_mandatory("");
+    let expected = serde_json::json!({ "can_write": true, "reasons": ["FILE on *.*"] });
+    assert_eq!(report, expected, "a mandatory role counts");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+#[cfg(feature = "mysql")]
+mysql_matrix!(
+    mysql80_connect_reports_rights_to_write,
+    mysql84_connect_reports_rights_to_write,
+    connect_reports_rights_to_write
 );

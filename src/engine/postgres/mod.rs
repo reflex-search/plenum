@@ -1,5 +1,6 @@
 //! `PostgreSQL` engine.
 
+mod access;
 mod connect;
 mod error;
 mod explain;
@@ -92,5 +93,6 @@ async fn server_info(client: &Client, config: &ConnectionConfig) -> Result<Conne
         server_info,
         connected_database,
         user: column(&row, 2, "current user")?,
+        write_access: access::write_access(client).await,
     })
 }

@@ -8,11 +8,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::values::{read_header, read_row, Fault, Type};
-use super::{error, explain, params, ClickHouseEngine};
+use super::{access, error, explain, params, ClickHouseEngine};
 use crate::capability::{Placeholder, ReadOnlySql};
 use crate::engine::{
     Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, ExplainFormat, QueryResult,
-    SslMode, TlsConfig,
+    Right, SslMode, TlsConfig,
 };
 use crate::error::Result;
 
@@ -545,5 +545,53 @@ async fn requests_that_clickhouse_cannot_answer_fully_are_refused() {
         let error = run(vec![server_info(1)], sql, caps).await.unwrap_err();
         assert_eq!(error.error_code(), "INVALID_INPUT");
         assert!(error.message().contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_grant_that_allows_no_write_gives_no_right() {
+    for row in [
+        "GRANT SELECT ON plenum_test.* TO agent",
+        "GRANT SELECT(id, `insert`) ON plenum_test.customers TO agent",
+        "GRANT SHOW DATABASES, SHOW TABLES, dictGet, CREATE TEMPORARY TABLE ON *.* TO agent",
+        "GRANT READ ON URL TO agent",
+        "GRANT USAGE ON *.* TO agent",
+        "GRANT reader TO agent",
+        "GRANT SELECT ON to.* TO agent",
+        "REVOKE INSERT ON secret.* FROM agent",
+    ] {
+        assert_eq!(access::read_grant(row), Some(vec![]), "{row}");
+    }
+}
+
+#[test]
+fn every_other_grant_is_a_right_to_write() {
+    let server = |text: &str| Right::Server(text.to_string());
+    let object = |text: &str| Right::Object(text.to_string());
+    for (row, expected) in [
+        ("GRANT SELECT, INSERT ON *.* TO agent", vec![server("INSERT on *.*")]),
+        (
+            "GRANT ALTER UPDATE(a, b), SELECT ON db.t TO agent",
+            vec![object("ALTER UPDATE on db.t(a, b)")],
+        ),
+        ("GRANT WRITE ON FILE TO agent", vec![object("WRITE on FILE")]),
+        ("GRANT S3 ON *.* TO agent", vec![server("S3 on *.*")]),
+        ("GRANT CREATE USER ON * TO agent", vec![server("CREATE USER on *")]),
+        (
+            "GRANT SELECT ON `we ird`.t TO agent WITH GRANT OPTION",
+            vec![object("GRANT OPTION on `we ird`.t")],
+        ),
+        ("GRANT writer TO agent WITH ADMIN OPTION", vec![server("ADMIN OPTION on role writer")]),
+        ("GRANT FUTURE POWER ON *.* TO agent", vec![server("FUTURE POWER on *.*")]),
+    ] {
+        assert_eq!(access::read_grant(row), Some(expected), "{row}");
+    }
+}
+
+#[test]
+fn a_grant_with_no_certain_reading_is_not_taken_for_harmless() {
+    for row in ["", "ALLOW ALL", "GRANT SELECT ON db.t", "GRANT SELECT ON `a", "GRANT ON db.t TO u"]
+    {
+        assert_eq!(access::read_grant(row), None, "{row}");
     }
 }

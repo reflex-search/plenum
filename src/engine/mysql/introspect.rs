@@ -9,8 +9,8 @@ use super::error::engine_error;
 use super::sql;
 use super::values::column;
 use crate::engine::{
-    ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation, IntrospectResult,
-    TableFields, TableInfo, ViewInfo,
+    CheckConstraintInfo, ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, TableFields, TableInfo, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -28,12 +28,12 @@ pub(super) async fn run(
         )),
         IntrospectOperation::ListTables => {
             let schema = target_schema(conn, schema).await?;
-            let tables = names(conn, sql::TABLES, (schema,), "list tables").await?;
+            let tables = names(conn, sql::TABLE_NAMES, (schema,), "list tables").await?;
             Ok(IntrospectResult::TableList { tables })
         }
         IntrospectOperation::ListViews => {
             let schema = target_schema(conn, schema).await?;
-            let views = names(conn, sql::VIEWS, (schema,), "list views").await?;
+            let views = names(conn, sql::VIEWS, one_or_all(&schema, None), "list views").await?;
             Ok(IntrospectResult::ViewList { views })
         }
         IntrospectOperation::ListIndexes { table } => {
@@ -43,15 +43,33 @@ pub(super) async fn run(
         }
         IntrospectOperation::TableDetails { name, fields } => {
             let schema = target_schema(conn, schema).await?;
-            let table = table_details(conn, schema, name, fields).await?;
+            let table = tables(conn, &schema, Some(name), fields).await?.pop().ok_or_else(|| {
+                PlenumError::invalid_input(format!("Table '{name}' not found in schema '{schema}'"))
+            })?;
             Ok(IntrospectResult::TableDetails { table })
         }
         IntrospectOperation::ViewDetails { name } => {
             let schema = target_schema(conn, schema).await?;
-            let view = view_details(conn, schema, name).await?;
+            let view = views(conn, &schema, Some(name)).await?.pop().ok_or_else(|| {
+                PlenumError::invalid_input(format!("View '{name}' not found in schema '{schema}'"))
+            })?;
             Ok(IntrospectResult::ViewDetails { view })
         }
+        IntrospectOperation::DescribeSchema => {
+            let schema = target_schema(conn, schema).await?;
+            Ok(IntrospectResult::SchemaDetails {
+                tables: tables(conn, &schema, None, &TableFields::all()).await?,
+                views: views(conn, &schema, None).await?,
+            })
+        }
     }
+}
+
+type OneOrAll<'a> = (&'a str, Option<&'a str>, Option<&'a str>);
+
+/// The parameters of a query for one table or view, or for every one when `name` is `None`.
+const fn one_or_all<'a>(schema: &'a str, name: Option<&'a str>) -> OneOrAll<'a> {
+    (schema, name, name)
 }
 
 async fn query(
@@ -88,11 +106,11 @@ async fn target_schema(conn: &mut Conn, schema: Option<&str>) -> Result<String> 
 
 /// An expression part of a functional index has no column name and is left out.
 async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<Vec<IndexSummary>> {
-    let rows = query(conn, sql::INDEXES, (schema, table, table), "list indexes").await?;
+    let rows = query(conn, sql::INDEXES, one_or_all(schema, table), "list indexes").await?;
     let mut indexes: Vec<IndexSummary> = Vec::new();
     for row in &rows {
-        let name: String = column(row, 0, "index name")?;
-        let table: String = column(row, 1, "table name")?;
+        let table: String = column(row, 0, "table name")?;
+        let name: String = column(row, 1, "index name")?;
         let part: Option<String> = column(row, 3, "column name")?;
         match indexes.last_mut().filter(|index| index.name == name && index.table == table) {
             Some(index) => index.columns.extend(part),
@@ -100,6 +118,7 @@ async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<V
                 name,
                 table,
                 unique: column::<i64>(row, 2, "non_unique flag")? == 0,
+                partial: false,
                 columns: part.into_iter().collect(),
             }),
         }
@@ -107,111 +126,205 @@ async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<V
     Ok(indexes)
 }
 
-async fn table_details(
+/// One table, or every table when `table` is `None`.
+async fn tables(
     conn: &mut Conn,
-    schema: String,
-    name: &str,
+    schema: &str,
+    table: Option<&str>,
     fields: &TableFields,
-) -> Result<TableInfo> {
-    let columns = if fields.columns { columns(conn, &schema, name).await? } else { Vec::new() };
-    let primary_key =
-        if fields.primary_key { primary_key(conn, &schema, name).await? } else { None };
-    let foreign_keys =
-        if fields.foreign_keys { foreign_keys(conn, &schema, name).await? } else { Vec::new() };
-    let indexes = if fields.indexes {
-        indexes(conn, &schema, Some(name))
-            .await?
-            .into_iter()
-            .map(|index| IndexInfo {
-                name: index.name,
-                columns: index.columns,
-                unique: index.unique,
-            })
-            .collect()
+) -> Result<Vec<TableInfo>> {
+    let scope = one_or_all(schema, table);
+    let rows = query(conn, sql::TABLES, scope, "query tables").await?;
+    let mut columns = if fields.columns {
+        by_table(conn, sql::COLUMNS, scope, column_info).await?
     } else {
-        Vec::new()
+        BTreeMap::new()
     };
-    let (comment, row_estimate) = table_meta(conn, &schema, name).await?;
-
-    Ok(TableInfo {
-        name: name.to_string(),
-        schema: Some(schema),
-        columns,
-        primary_key,
-        foreign_keys,
-        indexes,
-        comment,
-        row_estimate,
-    })
-}
-
-async fn view_details(conn: &mut Conn, schema: String, name: &str) -> Result<ViewInfo> {
-    let rows = query(conn, sql::VIEW_DEFINITION, (&schema, name), "query view definition").await?;
-    let row = rows.first().ok_or_else(|| {
-        PlenumError::engine_error("mysql", format!("View '{name}' not found in schema '{schema}'"))
-    })?;
-    Ok(ViewInfo {
-        name: name.to_string(),
-        definition: column(row, 0, "view definition")?,
-        columns: columns(conn, &schema, name).await?,
-        schema: Some(schema),
-    })
-}
-
-async fn columns(conn: &mut Conn, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-    let action = format!("query columns for {schema}.{table}");
-    query(conn, sql::COLUMNS, (schema, table), &action)
-        .await?
-        .iter()
+    let mut primary_keys = if fields.primary_key {
+        by_table(conn, sql::PRIMARY_KEYS, scope, |row| column(row, 1, "column name")).await?
+    } else {
+        BTreeMap::new()
+    };
+    let mut foreign_keys =
+        if fields.foreign_keys { foreign_keys(conn, scope).await? } else { BTreeMap::new() };
+    let mut table_indexes: BTreeMap<String, Vec<IndexInfo>> = BTreeMap::new();
+    if fields.indexes {
+        for IndexSummary { name, table, unique, partial, columns } in
+            indexes(conn, schema, table).await?
+        {
+            let index = IndexInfo { name, columns, unique, partial };
+            table_indexes.entry(table).or_default().push(index);
+        }
+    }
+    let mut checks = if fields.check_constraints {
+        check_constraints(conn, scope).await?
+    } else {
+        BTreeMap::new()
+    };
+    rows.iter()
         .map(|row| {
-            Ok(ColumnInfo {
-                name: column(row, 0, "column name")?,
-                data_type: column(row, 1, "data type")?,
-                nullable: column::<String>(row, 2, "nullable status")? == "YES",
-                default: column(row, 3, "column default")?,
-                comment: non_empty(column(row, 4, "column comment")?),
+            let name: String = column(row, 0, "table name")?;
+            Ok(TableInfo {
+                schema: Some(schema.to_string()),
+                columns: columns.remove(&name).unwrap_or_default(),
+                primary_key: primary_keys.remove(&name),
+                foreign_keys: foreign_keys.remove(&name).unwrap_or_default(),
+                indexes: table_indexes.remove(&name).unwrap_or_default(),
+                check_constraints: checks.remove(&name).unwrap_or_default(),
+                comment: non_empty(column(row, 1, "table comment")?),
+                row_estimate: column(row, 2, "row estimate")?,
+                name,
             })
         })
         .collect()
 }
 
-async fn table_meta(
+/// One view, or every view when `view` is `None`.
+async fn views(conn: &mut Conn, schema: &str, view: Option<&str>) -> Result<Vec<ViewInfo>> {
+    let scope = one_or_all(schema, view);
+    let rows = query(conn, sql::VIEWS, scope, "query views").await?;
+    let mut columns = by_table(conn, sql::COLUMNS, scope, column_info).await?;
+    rows.iter()
+        .map(|row| {
+            let name: String = column(row, 0, "view name")?;
+            Ok(ViewInfo {
+                schema: Some(schema.to_string()),
+                definition: non_empty(column(row, 1, "view definition")?),
+                materialized: false,
+                columns: columns.remove(&name).unwrap_or_default(),
+                name,
+            })
+        })
+        .collect()
+}
+
+/// The rows of a query for one table or all, grouped by the table name in the first column.
+async fn by_table<T>(
     conn: &mut Conn,
-    schema: &str,
-    table: &str,
-) -> Result<(Option<String>, Option<i64>)> {
-    let action = format!("query table metadata for {schema}.{table}");
-    let rows = query(conn, sql::TABLE_META, (schema, table), &action).await?;
-    let Some(row) = rows.first() else { return Ok((None, None)) };
-    Ok((non_empty(column(row, 0, "table comment")?), column(row, 1, "row estimate")?))
-}
-
-/// The server stores a missing comment as an empty string.
-fn non_empty(comment: Option<String>) -> Option<String> {
-    comment.filter(|comment| !comment.is_empty())
-}
-
-async fn primary_key(conn: &mut Conn, schema: &str, table: &str) -> Result<Option<Vec<String>>> {
-    let action = format!("query primary key for {schema}.{table}");
-    let columns = names(conn, sql::PRIMARY_KEY, (schema, table), &action).await?;
-    Ok(if columns.is_empty() { None } else { Some(columns) })
-}
-
-async fn foreign_keys(conn: &mut Conn, schema: &str, table: &str) -> Result<Vec<ForeignKeyInfo>> {
-    let action = format!("query foreign keys for {schema}.{table}");
-    let rows = query(conn, sql::FOREIGN_KEYS, (schema, table), &action).await?;
-    let mut keys: BTreeMap<String, ForeignKeyInfo> = BTreeMap::new();
-    for row in &rows {
-        let name: String = column(row, 0, "constraint name")?;
-        let referenced_table: String = column(row, 2, "referenced table")?;
-        let key = keys.entry(name.clone()).or_insert_with(|| ForeignKeyInfo {
-            name,
-            columns: Vec::new(),
-            referenced_table,
-            referenced_columns: Vec::new(),
-        });
-        key.columns.push(column(row, 1, "column name")?);
-        key.referenced_columns.push(column(row, 3, "referenced column")?);
+    sql: &str,
+    scope: OneOrAll<'_>,
+    read: fn(&Row) -> Result<T>,
+) -> Result<BTreeMap<String, Vec<T>>> {
+    let mut groups: BTreeMap<String, Vec<T>> = BTreeMap::new();
+    for row in &query(conn, sql, scope, "query table details").await? {
+        groups.entry(column(row, 0, "table name")?).or_default().push(read(row)?);
     }
-    Ok(keys.into_values().collect())
+    Ok(groups)
+}
+
+/// `MariaDB` gives a generated column the default `NULL`, which means nothing there.
+fn column_info(row: &Row) -> Result<ColumnInfo> {
+    let data_type: String = column(row, 2, "data type")?;
+    let default: Option<String> = column(row, 4, "column default")?;
+    let default_is_expression: bool = column(row, 5, "default kind")?;
+    let generated = non_empty(column(row, 6, "generation expression")?).map(plain_expression);
+    Ok(ColumnInfo {
+        name: column(row, 1, "column name")?,
+        enum_values: enum_values(&data_type),
+        data_type,
+        nullable: column::<String>(row, 3, "nullable status")? == "YES",
+        default: match default {
+            _ if generated.is_some() => None,
+            Some(expression) if default_is_expression => Some(plain_expression(expression)),
+            default => default,
+        },
+        generated,
+        comment: non_empty(column(row, 7, "column comment")?),
+    })
+}
+
+/// The values listed in an `enum(...)` or `set(...)` type, which the server always quotes alike.
+pub(super) fn enum_values(column_type: &str) -> Option<Vec<String>> {
+    let list = column_type.strip_prefix("enum(").or_else(|| column_type.strip_prefix("set("))?;
+    let mut values = Vec::new();
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut chars = list.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' if quoted && chars.next_if_eq(&'\'').is_some() => value.push('\''),
+            '\'' if quoted => {
+                values.push(std::mem::take(&mut value));
+                quoted = false;
+            }
+            '\'' => quoted = true,
+            '\\' if quoted => value.extend(chars.next().map(|escaped| match escaped {
+                '0' => '\0',
+                'n' => '\n',
+                'r' => '\r',
+                other => other,
+            })),
+            other if quoted => value.push(other),
+            _ => {}
+        }
+    }
+    Some(values)
+}
+
+/// `MySQL` 8 stores an expression with each quote and backslash escaped once more, unlike
+/// `SHOW CREATE TABLE`. A quote without a backslash shows that the server did not do so.
+pub(super) fn plain_expression(stored: String) -> String {
+    let mut plain = String::with_capacity(stored.len());
+    let mut chars = stored.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => return stored,
+            '\\' => plain.extend(chars.next()),
+            other => plain.push(other),
+        }
+    }
+    plain
+}
+
+/// The server stores a missing text as an empty string.
+fn non_empty(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty())
+}
+
+async fn foreign_keys(
+    conn: &mut Conn,
+    scope: OneOrAll<'_>,
+) -> Result<BTreeMap<String, Vec<ForeignKeyInfo>>> {
+    let mut keys: BTreeMap<String, Vec<ForeignKeyInfo>> = BTreeMap::new();
+    for row in &query(conn, sql::FOREIGN_KEYS, scope, "query foreign keys").await? {
+        let table_keys = keys.entry(column(row, 0, "table name")?).or_default();
+        let name: String = column(row, 1, "constraint name")?;
+        let key_column: String = column(row, 2, "column name")?;
+        let referenced_column: String = column(row, 5, "referenced column")?;
+        match table_keys.last_mut().filter(|key| key.name == name) {
+            Some(key) => {
+                key.columns.push(key_column);
+                key.referenced_columns.push(referenced_column);
+            }
+            None => table_keys.push(ForeignKeyInfo {
+                name,
+                columns: vec![key_column],
+                referenced_schema: column(row, 3, "referenced schema")?,
+                referenced_table: column(row, 4, "referenced table")?,
+                referenced_columns: vec![referenced_column],
+            }),
+        }
+    }
+    Ok(keys)
+}
+
+async fn check_constraints(
+    conn: &mut Conn,
+    scope: OneOrAll<'_>,
+) -> Result<BTreeMap<String, Vec<CheckConstraintInfo>>> {
+    let shape = names(conn, sql::CHECK_CONSTRAINTS_SHAPE, (), "look for check constraints").await?;
+    let sql = if shape.is_empty() {
+        return Ok(BTreeMap::new());
+    } else if shape.iter().any(|name| name == "TABLE_NAME") {
+        sql::CHECK_CONSTRAINTS_MARIADB
+    } else {
+        sql::CHECK_CONSTRAINTS
+    };
+    by_table(conn, sql, scope, |row| {
+        Ok(CheckConstraintInfo {
+            name: column(row, 1, "constraint name")?,
+            expression: plain_expression(column(row, 2, "check clause")?),
+        })
+    })
+    .await
 }

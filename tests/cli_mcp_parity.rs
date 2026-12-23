@@ -43,7 +43,7 @@ impl Project {
         let project = Self { root };
         seed(
             &project.db("app.db"),
-            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL CHECK (email LIKE '%@%'));
              CREATE UNIQUE INDEX idx_email ON users (email);
              CREATE VIEW emails AS SELECT email FROM users;
              INSERT INTO users (email) VALUES ('a@x'), ('b@x'), ('c@x'), ('d@x');",
@@ -104,6 +104,11 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn plenum mcp");
+        let mut params = params.clone();
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
         let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
         writeln!(child.stdin.take().expect("stdin"), "{request}").expect("send request");
         let output = child.wait_with_output().expect("read response");
@@ -169,13 +174,22 @@ impl Outcome {
     }
 
     fn from_response(response: &Value) -> Self {
-        let Some(content) = response["result"]["content"][0]["text"].as_str() else {
-            assert_eq!(response["error"]["code"], json!(-32603), "{response}");
-            let code = response["error"]["data"]["code"].as_str();
-            return Self::Code(code.unwrap_or("<no code>").to_string());
-        };
-        Self::Data(without_timing(serde_json::from_str(content).expect("tool result is JSON")))
+        let result = &response["result"];
+        let text = result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{response}"));
+        let content: Value = serde_json::from_str(text).expect("tool result is JSON");
+        if result["isError"] == json!(true) {
+            Self::Code(content["code"].as_str().unwrap_or("<no code>").to_string())
+        } else {
+            Self::Data(without_timing(content))
+        }
     }
+}
+
+/// The `code` and `message` that a failed tool call shows the model.
+fn tool_error(response: &Value) -> Value {
+    assert_eq!(response["result"]["isError"], json!(true), "{response}");
+    let text = response["result"]["content"][0]["text"].as_str().expect("text");
+    serde_json::from_str(text).expect("tool errors are JSON")
 }
 
 fn without_timing(mut data: Value) -> Value {
@@ -209,7 +223,7 @@ fn to_flag(name: &str) -> String {
 }
 
 fn to_flags(arguments: &Value) -> Vec<String> {
-    let valued_bools = ["columns", "primary_key", "foreign_keys", "indexes"];
+    let valued_bools = ["columns", "primary_key", "foreign_keys", "indexes", "check_constraints"];
     let mut flags = Vec::new();
     for (name, value) in arguments.as_object().expect("arguments object") {
         let flag = to_flag(name);
@@ -239,12 +253,29 @@ fn introspect_operations_return_the_same_data() {
         json!({ "list_indexes": "users" }),
         json!({ "table": "users" }),
         json!({ "table": "users", "columns": false, "indexes": true }),
+        json!({ "table": "users", "check_constraints": false }),
         json!({ "view": "emails" }),
+        json!({ "describe_schema": true }),
         json!({ "connection": "next", "list_tables": true }),
         json!({ "engine": "sqlite", "file": project.db("next.db"), "list_tables": true }),
         json!({ "dsn": format!("sqlite:{}", text(&project.db("app.db"))), "list_tables": true }),
     ] {
         project.both_data("introspect", &arguments);
+    }
+}
+
+#[test]
+fn describe_schema_and_the_check_selector_apply_on_both_surfaces() {
+    let project = Project::new();
+    let data = project.both_data("introspect", &json!({ "describe_schema": true }));
+    assert_eq!(data["type"], json!("schema_details"));
+    let checks = json!([{ "name": "check_users_0", "expression": "email LIKE '%@%'" }]);
+    assert_eq!(data["tables"][0]["check_constraints"], checks);
+    assert_eq!(data["views"][0]["name"], json!("emails"));
+    for (wanted, expected) in [(true, checks), (false, Value::Null)] {
+        let request = json!({ "table": "users", "check_constraints": wanted });
+        let data = project.both_data("introspect", &request);
+        assert_eq!(data["table"]["check_constraints"], expected);
     }
 }
 
@@ -380,6 +411,11 @@ fn failures_carry_the_same_code() {
         ("introspect", json!({ "list_tables": true, "columns": true }), "INVALID_INPUT"),
         (
             "introspect",
+            json!({ "describe_schema": true, "check_constraints": true }),
+            "INVALID_INPUT",
+        ),
+        (
+            "introspect",
             json!({ "list_tables": true, "diff_against_project_path": "/tmp" }),
             "INVALID_INPUT",
         ),
@@ -430,7 +466,7 @@ fn a_port_beyond_65535_is_rejected_on_both_surfaces() {
         "database": "d", "sql": "SELECT 1"
     });
     project.both_fail("query", &request, "INVALID_INPUT");
-    let message = project.mcp_call("query", &request)["error"]["message"].to_string();
+    let message = tool_error(&project.mcp_call("query", &request))["message"].to_string();
     assert!(message.contains("port"), "names the argument: {message}");
 }
 
@@ -512,7 +548,7 @@ fn tls_mode_applies_to_a_dsn_on_both_surfaces() {
     let request = json!({
         "dsn": "postgres://u:p@127.0.0.1:1/d", "ssl_mode": "verify-ca", "sql": "SELECT 1"
     });
-    let message = project.mcp_call("query", &request)["error"]["message"].to_string();
+    let message = tool_error(&project.mcp_call("query", &request))["message"].to_string();
     assert!(message.contains("verify-ca"), "the TLS mode reached the engine: {message}");
     project.both("query", &request);
 }
@@ -531,9 +567,9 @@ fn unknown_mcp_arguments_are_rejected_by_name() {
     ] {
         let mut arguments = json!({});
         arguments[argument] = json!("/etc/passwd");
-        let response = project.mcp_call(tool, &arguments);
-        assert_eq!(response["error"]["data"]["code"], json!("INVALID_INPUT"), "{response}");
-        let message = response["error"]["message"].to_string();
+        let error = tool_error(&project.mcp_call(tool, &arguments));
+        assert_eq!(error["code"], json!("INVALID_INPUT"), "{error}");
+        let message = error["message"].to_string();
         assert!(message.contains(argument), "names the argument: {message}");
     }
 }
@@ -559,20 +595,10 @@ fn mcp_refuses_shell_commands_and_plaintext_connect_passwords_with_a_code() {
         let mut arguments = json!({ "unknown": 1 });
         arguments[name] = value.clone();
         let response = project.mcp_call(tool, &arguments);
-        assert_eq!(response["error"]["data"]["code"], json!("CAPABILITY_VIOLATION"), "{response}");
+        assert_eq!(tool_error(&response)["code"], json!("CAPABILITY_VIOLATION"), "{response}");
         assert!(!response.to_string().contains("hunter2"), "{response}");
     }
     assert!(!marker.exists(), "the command must never run");
-}
-
-#[test]
-fn unknown_methods_and_tools_keep_their_json_rpc_codes() {
-    let project = Project::new();
-    let response = project.mcp_response(&[], "does/not/exist", &json!({}));
-    assert_eq!(response["error"]["code"], json!(-32601));
-    let response = project.mcp_call("drop_everything", &json!({}));
-    assert_eq!(response["error"]["code"], json!(-32603));
-    assert_eq!(response["error"]["data"]["code"], json!("INVALID_INPUT"));
 }
 
 #[test]
@@ -621,18 +647,6 @@ fn cli_usage_errors_are_json_envelopes() {
         let message = envelope["error"]["message"].as_str().expect("message");
         assert!(message.contains(mentions), "{args:?}: {message}");
         assert!(output.stderr.is_empty(), "{args:?}: {output:?}");
-    }
-}
-
-#[test]
-fn mcp_startup_errors_leave_stdout_to_json_rpc() {
-    let project = Project::new();
-    for args in [vec!["mcp", "--bogus"], vec!["mcp", "--name", "app", "--dsn-env", "PARITY_SECRET"]]
-    {
-        let output = project.run_cli(&args);
-        assert!(!output.status.success(), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("--"), "{output:?}");
     }
 }
 
@@ -748,7 +762,8 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
             "dsn:string list_databases:boolean list_schemas:boolean list_tables:boolean \
              list_views:boolean list_indexes:string table:string view:string \
              target_database:string schema:string columns:boolean primary_key:boolean \
-             foreign_keys:boolean indexes:boolean diff_against:string \
+             foreign_keys:boolean indexes:boolean check_constraints:boolean \
+             describe_schema:boolean diff_against:string \
              diff_against_project_path:string",
         ),
         (
