@@ -11,6 +11,8 @@ use crate::error::PlenumError;
 use crate::error::Result;
 
 mod connection;
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+mod file_access;
 mod query;
 mod schema;
 
@@ -26,7 +28,10 @@ pub mod mysql;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
 
-pub use connection::{ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig};
+pub(crate) use connection::Right;
+pub use connection::{
+    ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig, WriteAccess,
+};
 pub use query::{
     apply_byte_budget, Capabilities, ExplainFormat, ExplainPlanNode, QueryResult, TimeOnlyResult,
 };

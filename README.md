@@ -135,7 +135,7 @@ Manage database connection configurations (interactive or non-interactive).
 | `--ssl-ca <PATH>` | — | PEM CA certificate for TLS verification (required for `verify-ca`/`verify-full`) |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
-| `--test` | — | Test connection liveness and return server metadata without saving config |
+| `--test` | — | Test connection liveness and return server metadata, including whether the database user could write, without saving config |
 
 #### Examples
 
@@ -173,6 +173,14 @@ plenum connect --name analytics --engine duckdb --file ./analytics.duckdb --save
 plenum connect --engine postgres --host localhost --user dev \
   --password-env DEV_DB_PASSWORD --database mydb --test
 ```
+
+A test reports whether the database user could write if it did not go through Plenum:
+
+```json
+"write_access": { "can_write": true, "reasons": ["CREATE on schema public", "INSERT on public.orders"] }
+```
+
+`can_write` is `true` when the user holds any right to change data, schema or the server, `false` when every right that is checked is absent, and `null` when it cannot be determined; `reasons` then says why. The list is sorted and holds at most 20 entries, followed by `and N more`. For SQLite and DuckDB it reports whether the process can open the file for writing. Nothing is refused because of this report. [SECURITY.md](SECURITY.md#use-a-database-user-that-cannot-write) says what to do about it and what it leaves out.
 
 Connection configurations are stored:
 - **Local**: `.plenum/config.json` (team-shareable, per-project)
@@ -481,6 +489,8 @@ Validates and persists a database connection **by credential reference**. Inline
 | `name` | Connection name (defaults to `"default"`) |
 
 At most one credential-reference source (`password_env` or the keychain pair) may be supplied per call.
+
+Without `save`, the tool tests the connection and returns the same data as `plenum connect --test`, including `write_access`.
 
 `password_command` is rejected on every MCP tool because it executes a shell command. Accepting it from tool arguments would let an agent run arbitrary commands on the host. Use `--password-command` from the CLI (`plenum connect`) instead — a human types it there.
 

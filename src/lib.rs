@@ -32,7 +32,7 @@ pub use engine::{
     apply_byte_budget, Capabilities, ColumnChange, ColumnInfo, ConnectionConfig, ConnectionInfo,
     DatabaseEngine, DatabaseType, DefinitionChange, ExplainFormat, ExplainPlanNode, ForeignKeyInfo,
     IndexInfo, IndexSummary, IntrospectResult, PrimaryKeyChange, QueryResult, SchemaDiff,
-    SchemaInfo, TableDiff, TableInfo, TimeOnlyResult, ViewDiff, ViewInfo,
+    SchemaInfo, TableDiff, TableInfo, TimeOnlyResult, ViewDiff, ViewInfo, WriteAccess,
 };
 pub use error::{PlenumError, Result};
 pub use output::{

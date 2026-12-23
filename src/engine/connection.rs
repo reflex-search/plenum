@@ -2,6 +2,7 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// TLS/SSL mode for database connections
@@ -221,4 +222,91 @@ pub struct ConnectionInfo {
 
     /// Connected user name
     pub user: String,
+
+    /// Whether the connected user could write if Plenum were not in the way
+    pub write_access: WriteAccess,
+}
+
+/// What the database user may do outside Plenum. A report only: Plenum never writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WriteAccess {
+    /// `true`: holds a right to change data, schema or server. `false`: every right that was
+    /// checked is absent. `null`: could not be determined.
+    pub can_write: Option<bool>,
+
+    /// The rights behind the answer, or why there is none. Sorted, one right each, at most 20;
+    /// a last entry `and N more` counts what was left out.
+    pub reasons: Vec<String>,
+}
+
+/// One fact behind a [`WriteAccess`]. The order decides which ones a long list keeps.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Right {
+    /// Reaches beyond single objects, such as `superuser`.
+    Server(String),
+    /// Reaches one object, such as `INSERT on public.orders`.
+    Object(String),
+    /// May or may not allow writing, or could not be read.
+    Unclear(String),
+}
+
+impl WriteAccess {
+    const MAX_REASONS: usize = 20;
+
+    pub(crate) fn from_rights(rights: BTreeSet<Right>) -> Self {
+        let can_write = match rights.first() {
+            None => Some(false),
+            Some(Right::Unclear(_)) => None,
+            Some(Right::Server(_) | Right::Object(_)) => Some(true),
+        };
+        let left_out = rights.len().saturating_sub(Self::MAX_REASONS);
+        let mut reasons: Vec<String> = rights
+            .into_iter()
+            .take(Self::MAX_REASONS)
+            .map(|(Right::Server(text) | Right::Object(text) | Right::Unclear(text))| text)
+            .collect();
+        reasons.sort();
+        if left_out > 0 {
+            reasons.push(format!("and {left_out} more"));
+        }
+        Self { can_write, reasons }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn access(rights: impl IntoIterator<Item = Right>) -> WriteAccess {
+        WriteAccess::from_rights(rights.into_iter().collect())
+    }
+
+    #[test]
+    fn only_a_complete_answer_without_rights_is_false() {
+        let object = || Right::Object("INSERT on a.b".to_string());
+        let unclear = || Right::Unclear("could not read".to_string());
+        assert_eq!(access([]).can_write, Some(false));
+        assert_eq!(access([unclear()]).can_write, None);
+        assert_eq!(access([unclear(), object()]).can_write, Some(true));
+        assert_eq!(access([Right::Server("superuser".to_string())]).can_write, Some(true));
+        assert_eq!(access([unclear(), object()]).reasons, ["INSERT on a.b", "could not read"]);
+    }
+
+    #[test]
+    fn a_long_list_keeps_server_wide_rights_and_counts_the_rest() {
+        let tables = (0..5000).map(|n| Right::Object(format!("INSERT on public.t{n:04}")));
+        let superuser = Right::Server("superuser".to_string());
+        let access = access(tables.chain([superuser]));
+        assert_eq!(access.reasons.len(), 21);
+        assert_eq!(access.reasons[0], "INSERT on public.t0000");
+        assert_eq!(access.reasons[19], "superuser");
+        assert_eq!(access.reasons[20], "and 4981 more");
+    }
+
+    #[test]
+    fn a_list_at_the_limit_is_complete() {
+        let access = access((0..20).map(|n| Right::Object(format!("INSERT on t{n:02}"))));
+        assert_eq!(access.reasons.len(), 20);
+        assert_eq!(access.reasons[19], "INSERT on t19");
+    }
 }

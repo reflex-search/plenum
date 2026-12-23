@@ -37,6 +37,8 @@ Each engine then opens a read-only session or file as a second barrier. `SECURIT
 
 PostgreSQL, MySQL, SQLite and DuckDB each have a folder in `src/engine/` that implements `DatabaseEngine`: validate, introspect, execute. Engines share result types and nothing else. Only `src/engine/mod.rs` names the concrete engines.
 
+Validating a connection also reports which rights to write the database user holds. Each engine reads them from its own catalogs, and a failed read makes the answer unknown instead of failing the test. For the embedded engines, `src/engine/file_access.rs` asks the operating system about the file.
+
 SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop.
 
 ## Config

@@ -1,13 +1,14 @@
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Value};
 
+use super::access::{read_grant, Grant};
 use super::connect::{self, build_options};
 use super::explain::{normalize_query_block, normalize_table};
 use super::values::{json_to_param, value_to_json};
 use super::{parse_version, MySqlEngine};
 use crate::engine::{
     Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, IntrospectOperation,
-    IntrospectResult, SslMode, TableFields, TlsConfig,
+    IntrospectResult, Right, SslMode, TableFields, TlsConfig,
 };
 
 /// The `#[ignore]`d tests here expect `root:password@localhost:3306` and a `test` database.
@@ -24,6 +25,101 @@ fn local_config(database: &str) -> ConnectionConfig {
 /// A writable connection for fixtures, which the engine's read-only session cannot create.
 async fn setup_client() -> Conn {
     Conn::new(build_options(&local_config("test")).expect("options")).await.expect("connect")
+}
+
+/// The rights a row of `SHOW GRANTS` gives: server-wide, on an object, unclear.
+fn rights(row: &str) -> [Vec<String>; 3] {
+    let Some(Grant::Rights(rights)) = read_grant(row) else { panic!("no rights read from {row}") };
+    let mut found = [const { Vec::new() }; 3];
+    for right in rights {
+        let (kind, text) = match right {
+            Right::Server(text) => (0, text),
+            Right::Object(text) => (1, text),
+            Right::Unclear(text) => (2, text),
+        };
+        found[kind].push(text);
+    }
+    found
+}
+
+#[test]
+fn grants_that_only_read_give_no_right() {
+    for row in [
+        "GRANT USAGE ON *.* TO `u`@`%`",
+        "GRANT SELECT, PROCESS, SHOW DATABASES, CREATE TEMPORARY TABLES, SHOW VIEW ON *.* TO `u`@`%`",
+        "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `u`@`%`",
+        "GRANT SHOW_ROUTINE ON *.* TO `u`@`%`",
+        "GRANT SELECT (`insert`, `to`) ON `on`.`a, INSERT ON b` TO `GRANT OPTION`@`%`",
+        "REVOKE INSERT ON `mysql`.* FROM `u`@`%`",
+    ] {
+        assert_eq!(rights(row), [const { Vec::<String>::new() }; 3], "{row}");
+    }
+}
+
+#[test]
+fn grants_that_write_are_named_with_their_scope() {
+    for (row, server, object, unclear) in [
+        ("GRANT SELECT, FILE ON *.* TO `u`@`%`", vec!["FILE on *.*"], vec![], vec![]),
+        (
+            "GRANT BINLOG_ADMIN,NEW_IN_NEXT_VERSION ON *.* TO `u`@`%`",
+            vec!["BINLOG_ADMIN on *.*", "NEW_IN_NEXT_VERSION on *.*"],
+            vec![],
+            vec![],
+        ),
+        (
+            "GRANT USAGE ON *.* TO `u`@`%` WITH GRANT OPTION",
+            vec!["GRANT OPTION on *.*"],
+            vec![],
+            vec![],
+        ),
+        (
+            r"GRANT SELECT, ALTER ROUTINE ON `shop\_eu`.* TO `u`@`%`",
+            vec![],
+            vec![r"ALTER ROUTINE on `shop\_eu`.*"],
+            vec![],
+        ),
+        (
+            "GRANT ALL PRIVILEGES ON `shop`.* TO `u`@`%`",
+            vec![],
+            vec!["ALL PRIVILEGES on shop.*"],
+            vec![],
+        ),
+        (
+            "GRANT SELECT (`a`), UPDATE (`b`, `c d`) ON `shop`.`t` TO `u`@`%`",
+            vec![],
+            vec!["UPDATE on shop.t(b)", "UPDATE on shop.t(`c d`)"],
+            vec![],
+        ),
+        ("GRANT DELETE ON \"shop\".\"t\" TO \"u\"@\"%\"", vec![], vec!["DELETE on shop.t"], vec![]),
+        (
+            "GRANT EXECUTE, ALTER ROUTINE ON FUNCTION `shop`.`f` TO `u`@`%`",
+            vec![],
+            vec!["ALTER ROUTINE on function shop.f"],
+            vec!["EXECUTE on function shop.f"],
+        ),
+        ("GRANT PROXY ON ``@`` TO `u`@`%`", vec![], vec!["PROXY on ``@``"], vec![]),
+    ] {
+        assert_eq!(rights(row), [server, object, unclear], "{row}");
+    }
+}
+
+#[test]
+fn granted_roles_are_kept_as_printed() {
+    for (row, roles) in [
+        ("GRANT `r`@`%` TO `u`@`%`", Some("`r`@`%`")),
+        (
+            "GRANT `a``b TO c`@`%`,`r`@`h` TO `u`@`%` WITH ADMIN OPTION",
+            Some("`a``b TO c`@`%`,`r`@`h`"),
+        ),
+        ("GRANT \"r\"@\"%\" TO \"u\"@\"%\"", Some("\"r\"@\"%\"")),
+        ("GRANT INSERT ON `a", None),
+        ("GRANT INSERT ON `a`.*", None),
+        ("GRANT ON `a`.* TO `u`@`%`", None),
+        ("SET DEFAULT ROLE `r` FOR `u`@`%`", None),
+        ("", None),
+    ] {
+        assert_eq!(read_grant(row), roles.map(|roles| Grant::Roles(roles.to_string())), "{row}");
+    }
 }
 
 #[test]

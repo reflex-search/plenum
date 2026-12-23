@@ -1436,3 +1436,134 @@ fn postgres16_envelope_determinism_and_json_only_stdout() {
 
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// `write_access` as `connect --test` reports it for one of the seeded users.
+fn write_access(home: &Path, user: &str, database: &str) -> Value {
+    let DsnParts { password, host, port, .. } = parse_dsn(&require_dsn(POSTGRES_DSN_VAR));
+    let connection = [
+        ["--engine", "postgres"],
+        ["--host", &host],
+        ["--port", &port],
+        ["--user", user],
+        ["--password", &password],
+        ["--database", database],
+    ];
+    let args = [&["connect", "--test"], connection.concat().as_slice()].concat();
+    let (code, stdout) = run_plenum(home, &args);
+    assert_eq!(code, 0, "connect --test as {user} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+}
+
+/// The report names exactly the rights that `04_write_access.sql` gives each user.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_connect_reports_rights_to_write() {
+    let home = scratch_home("write_access");
+    for (user, can_write, reasons) in [
+        ("access_reader", Some(false), &[][..]),
+        ("access_column", Some(true), &["UPDATE on public.customers(name)"]),
+        (
+            "access_member",
+            Some(true),
+            &["INSERT on public.customers", "member of pg_write_server_files"],
+        ),
+        ("access_superuser_member", Some(true), &["superuser through role plenum"]),
+        ("plenum", Some(true), &["superuser"]),
+        (
+            "access_owner",
+            Some(true),
+            &[
+                "EXECUTE on SECURITY DEFINER function write_access.run_as_superuser()",
+                "owner of schema write_access",
+                "owner of table write_access.owned",
+            ],
+        ),
+        (
+            "access_definer",
+            None,
+            &["EXECUTE on SECURITY DEFINER function write_access.run_as_superuser()"],
+        ),
+        (
+            "access_server",
+            Some(true),
+            &[
+                "ADMIN OPTION on role access_group",
+                "ALTER SYSTEM on parameter log_statement",
+                "CREATE on database plenum_test",
+                "CREATE on schema public",
+                "CREATEDB",
+                "CREATEROLE",
+                "GRANT OPTION for SELECT on public.orders",
+                "INSERT on public.customers",
+                "REPLICATION",
+                "UPDATE on large objects",
+                "USAGE on public.type_matrix_id_seq",
+            ],
+        ),
+    ] {
+        let expected = serde_json::json!({ "can_write": can_write, "reasons": reasons });
+        assert_eq!(write_access(&home, user, "plenum_test"), expected, "{user}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A failing probe makes the answer unknown; the connection test still succeeds.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_connect_reports_unknown_when_the_catalog_is_closed() {
+    let home = scratch_home("write_access_closed");
+    let report = write_access(&home, "access_reader", "access_closed");
+    assert_eq!(report["can_write"], Value::Null, "{report}");
+    let reasons = string_vec(&report["reasons"]);
+    assert!(matches!(&reasons[..], [reason] if reason.contains("permission denied")), "{report}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The server itself refuses the user that is reported as unable to write.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+async fn postgres16_a_user_reported_as_unable_to_write_is_refused_outside_plenum() {
+    use tokio_postgres::error::SqlState;
+
+    let DsnParts { password, host, port, database, .. } = parse_dsn(&require_dsn(POSTGRES_DSN_VAR));
+    let connect = async |user: &str| {
+        let dsn = format!("postgres://{user}:{password}@{host}:{port}/{database}");
+        let (client, connection) =
+            tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await.expect("connect");
+        tokio::spawn(connection);
+        client
+    };
+    let reader = connect("access_reader").await;
+    for sql in [
+        "INSERT INTO customers VALUES (99, 'x', 'x')",
+        "UPDATE customers SET name = 'x'",
+        "DELETE FROM orders",
+        "TRUNCATE order_items",
+        "SELECT nextval('type_matrix_id_seq')",
+        "SELECT lo_put(4242, 0, 'x')",
+        "ALTER TABLE customers ADD COLUMN x integer",
+        "CREATE INDEX ON customers (name)",
+        "CREATE TABLE access_probe (id integer)",
+        "CREATE SCHEMA access_probe",
+        "CREATE ROLE access_probe",
+        "CREATE DATABASE access_probe",
+        "ALTER SYSTEM SET log_statement = 'all'",
+        "SET ROLE plenum",
+        "SET ROLE access_group",
+        "SELECT write_access.run_as_superuser()",
+        "COPY customers TO '/tmp/access_probe'",
+        "COPY customers TO PROGRAM 'cat'",
+    ] {
+        let error = reader.batch_execute(sql).await.expect_err(sql);
+        assert_eq!(error.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE), "{sql}: {error:?}");
+    }
+
+    let member = connect("access_member").await;
+    member
+        .batch_execute(
+            "BEGIN; SET ROLE access_group; INSERT INTO customers VALUES (99, 'x', 'x'); ROLLBACK",
+        )
+        .await
+        .expect("a user reported as able to write can write");
+}

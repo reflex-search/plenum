@@ -194,6 +194,8 @@ async fn parity_connect_valid_path() {
     assert!(!info.database_version.is_empty(), "database_version must not be empty");
     assert!(info.server_info.contains("DuckDB"), "server_info must mention DuckDB");
     assert!(!info.connected_database.is_empty(), "connected_database must not be empty");
+    assert_eq!(info.write_access.can_write, Some(true));
+    assert_eq!(info.write_access.reasons, ["file is writable"]);
     cleanup(&path);
 }
 

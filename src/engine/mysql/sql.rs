@@ -81,3 +81,16 @@ pub(super) fn set_max_execution_time(limit: Duration) -> String {
 pub(super) fn explain_json(statement: &str) -> String {
     format!("EXPLAIN FORMAT=JSON {statement}")
 }
+
+pub(super) const GRANTS: &str = "SHOW GRANTS";
+
+/// The user may grant these roles to others.
+pub(super) const ADMINISTERED_ROLES: &str = "
+    SELECT role_name
+    FROM information_schema.applicable_roles
+    WHERE is_grantable = 'YES'";
+
+/// What the user holds with `roles` active, which is a list as `SHOW GRANTS` prints it.
+pub(super) fn grants_with_roles(roles: &str) -> String {
+    format!("SHOW GRANTS FOR CURRENT_USER() USING {roles}")
+}

@@ -1431,3 +1431,84 @@ mysql_matrix!(
     mysql84_smoke_connect_introspect_select,
     smoke_connect_introspect_select
 );
+
+/// `write_access` as `connect --test` reports it for one of the seeded users.
+fn write_access(dsn_var: &str, home: &Path, user: &str) -> Value {
+    let parts = DsnParts { user: user.to_string(), ..parse_dsn(&require_dsn(dsn_var)) };
+    let (code, stdout) = run_plenum(home, &connect_test_args(&parts));
+    assert_eq!(code, 0, "connect --test as {user} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+}
+
+/// The report names exactly the rights that `04_write_access.sql` gives each user, and the
+/// server itself refuses the user that is reported as unable to write.
+#[cfg(feature = "mysql")]
+fn connect_reports_rights_to_write(dsn_var: &str, tag: &str) {
+    use mysql_async::prelude::Queryable;
+
+    let home = scratch_home(tag);
+    for (user, can_write, reasons) in [
+        ("access_reader", Some(false), &[][..]),
+        (
+            "access_member",
+            Some(true),
+            &[
+                "ADMIN OPTION on role access_writers",
+                "BINLOG_ADMIN on *.*",
+                "INSERT on plenum_test.customers",
+                "UPDATE on plenum_test.customers(name)",
+            ],
+        ),
+        ("access_executor", None, &["EXECUTE on function plenum_test.side_effect_write"]),
+        ("plenum", Some(true), &[r"ALL PRIVILEGES on `plenum\_test`.*", "FILE on *.*"]),
+    ] {
+        let expected = serde_json::json!({ "can_write": can_write, "reasons": reasons });
+        assert_eq!(write_access(dsn_var, &home, user), expected, "{user}");
+    }
+
+    let DsnParts { password, host, port, database, .. } = parse_dsn(&require_dsn(dsn_var));
+    let runtime = tokio::runtime::Runtime::new().expect("start runtime");
+    let connect = |user: &str, password: &str| {
+        let dsn = format!("mysql://{user}:{password}@{host}:{port}/{database}");
+        runtime.block_on(mysql_async::Conn::from_url(dsn)).expect("connect")
+    };
+    let mut reader = connect("access_reader", &password);
+    for sql in [
+        "INSERT INTO customers VALUES (99, 'x', 'x')",
+        "UPDATE customers SET name = 'x'",
+        "DELETE FROM orders",
+        "TRUNCATE order_items",
+        "ALTER TABLE customers ADD COLUMN x INT",
+        "CREATE TABLE access_probe (id INT)",
+        "CREATE DATABASE access_probe",
+        "CREATE USER access_probe",
+        "SET GLOBAL read_only = 1",
+        "SET ROLE access_writers",
+        "SELECT side_effect_write('x')",
+        "SELECT 1 INTO OUTFILE '/var/lib/mysql-files/access_probe'",
+    ] {
+        let error = runtime.block_on(reader.query_drop(sql)).expect_err(sql);
+        let mysql_async::Error::Server(error) = error else { panic!("{sql}: {error}") };
+        let is_denied = matches!(error.code, 1044 | 1045 | 1142 | 1227 | 1370 | 3530);
+        assert!(is_denied, "{sql}: {error}");
+    }
+
+    let mut root = connect("root", "plenum_root");
+    let mut set_mandatory = |roles: &str| {
+        let sql = format!("SET GLOBAL mandatory_roles = '{roles}'");
+        runtime.block_on(root.query_drop(sql)).expect("set mandatory roles");
+    };
+    set_mandatory("access_mandatory");
+    let report = write_access(dsn_var, &home, "access_reader");
+    set_mandatory("");
+    let expected = serde_json::json!({ "can_write": true, "reasons": ["FILE on *.*"] });
+    assert_eq!(report, expected, "a mandatory role counts");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+#[cfg(feature = "mysql")]
+mysql_matrix!(
+    mysql80_connect_reports_rights_to_write,
+    mysql84_connect_reports_rights_to_write,
+    connect_reports_rights_to_write
+);

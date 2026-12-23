@@ -22,10 +22,11 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INTERNAL_ERROR: i32 = -32603;
 
 const CONNECT: &str = "Test a database connection, or save one. Without 'save': connect, return \
-    server details, disconnect; nothing is stored. With 'save': store the described connection \
-    without connecting. Passwords are accepted only by reference ('password_env', or \
-    'keychain_service' with 'keychain_account'); 'password' and 'password_command' fail with \
-    CAPABILITY_VIOLATION.";
+    server details, disconnect; nothing is stored. The result's 'write_access' reports the rights \
+    of the database user: unless 'can_write' is false, advise a database user that cannot write. \
+    With 'save': store the described connection without connecting. Passwords are accepted only by \
+    reference ('password_env', or 'keychain_service' with 'keychain_account'); 'password' and \
+    'password_command' fail with CAPABILITY_VIOLATION.";
 
 const INTROSPECT: &str = "Read database structure. Give exactly one operation: list_databases, \
     list_schemas, list_tables, list_views, list_indexes, table, view or diff_against. Omit the \
