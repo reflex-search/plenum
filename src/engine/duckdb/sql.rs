@@ -30,8 +30,14 @@ pub(super) const TABLE: &str = "SELECT comment, estimated_size FROM duckdb_table
 pub(super) const VIEW_DEFINITION: &str = "SELECT sql FROM duckdb_views()
      WHERE schema_name = ? AND view_name = ?";
 
-pub(super) const COLUMNS: &str =
-    "SELECT column_name, data_type, is_nullable, column_default, comment
+/// The enum values are still written as inside a literal, with each quote doubled.
+pub(super) const COLUMNS: &str = "SELECT column_name, data_type,
+            CASE WHEN data_type LIKE 'ENUM(%'
+                 THEN regexp_extract_all(data_type, '''((?:[^'']|'''')*)''', 1) END,
+            is_nullable,
+            CASE WHEN NOT is_generated THEN column_default END,
+            CASE WHEN is_generated THEN generation_expression END,
+            comment
      FROM duckdb_columns()
      WHERE schema_name = ? AND table_name = ?
      ORDER BY column_index";
@@ -43,6 +49,11 @@ pub(super) const FOREIGN_KEYS: &str =
     "SELECT constraint_column_names, referenced_table, referenced_column_names
      FROM duckdb_constraints()
      WHERE schema_name = ? AND table_name = ? AND constraint_type = 'FOREIGN KEY'
+     ORDER BY constraint_index";
+
+pub(super) const CHECK_CONSTRAINTS: &str = "SELECT constraint_name, expression
+     FROM duckdb_constraints()
+     WHERE schema_name = ? AND table_name = ? AND constraint_type = 'CHECK'
      ORDER BY constraint_index";
 
 pub(super) fn explain_json(statement: &str) -> String {

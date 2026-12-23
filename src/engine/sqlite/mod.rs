@@ -1,5 +1,6 @@
 //! `SQLite` engine. Files open read-only, so `SQLite` itself also rejects writes.
 
+mod definition;
 mod explain;
 mod introspect;
 mod query;

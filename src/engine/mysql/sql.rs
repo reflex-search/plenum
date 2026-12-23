@@ -14,64 +14,85 @@ pub(super) const CLEAR_DIAGNOSTICS: &str = "DO 0";
 pub(super) const DATABASES: &str = "SHOW DATABASES";
 
 /// `?` schema.
-pub(super) const TABLES: &str = "
+pub(super) const TABLE_NAMES: &str = "
     SELECT table_name
     FROM information_schema.tables
-    WHERE table_schema = ?
-    AND table_type = 'BASE TABLE'
+    WHERE table_schema = ? AND table_type = 'BASE TABLE'
     ORDER BY table_name";
 
-/// `?` schema.
+/// `?` schema, then the table or `NULL` for every table, twice. A view is found by its name only.
+/// The row count is `NULL` for a view.
+pub(super) const TABLES: &str = "
+    SELECT table_name, table_comment, table_rows
+    FROM information_schema.tables
+    WHERE table_schema = ? AND (? IS NULL AND table_type = 'BASE TABLE' OR table_name = ?)
+    ORDER BY table_name";
+
+/// `?` schema, then the view or `NULL` for every view, twice. The definition is empty without the
+/// `SHOW VIEW` privilege.
 pub(super) const VIEWS: &str = "
-    SELECT table_name
+    SELECT table_name, view_definition
     FROM information_schema.views
-    WHERE table_schema = ?
+    WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     ORDER BY table_name";
 
 /// `?` schema, then the table or `NULL` for every table, twice. One row per index part.
 pub(super) const INDEXES: &str = "
-    SELECT index_name, table_name, non_unique, column_name
+    SELECT table_name, index_name, non_unique, column_name
     FROM information_schema.statistics
     WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     AND index_name != 'PRIMARY'
     ORDER BY table_name, index_name, seq_in_index";
 
-/// `?` schema, `?` view.
-pub(super) const VIEW_DEFINITION: &str = "
-    SELECT view_definition
-    FROM information_schema.views
-    WHERE table_schema = ? AND table_name = ?";
-
-/// `?` schema, `?` table or view.
+/// `?` schema, then the table or view, or `NULL` for all, twice.
 pub(super) const COLUMNS: &str = "
-    SELECT column_name, data_type, is_nullable, column_default, column_comment
+    SELECT table_name, column_name, column_type, is_nullable, column_default,
+           extra LIKE '%DEFAULT_GENERATED%', generation_expression, column_comment
     FROM information_schema.columns
-    WHERE table_schema = ? AND table_name = ?
-    ORDER BY ordinal_position";
+    WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
+    ORDER BY table_name, ordinal_position";
 
-/// `?` schema, `?` table. The row count is `NULL` for a view.
-pub(super) const TABLE_META: &str = "
-    SELECT table_comment, table_rows
-    FROM information_schema.tables
-    WHERE table_schema = ? AND table_name = ?";
-
-/// `?` schema, `?` table.
-pub(super) const PRIMARY_KEY: &str = "
-    SELECT column_name
+/// `?` schema, then the table or `NULL` for every table, twice. One row per key column.
+pub(super) const PRIMARY_KEYS: &str = "
+    SELECT table_name, column_name
     FROM information_schema.key_column_usage
-    WHERE table_schema = ?
-    AND table_name = ?
+    WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     AND constraint_name = 'PRIMARY'
-    ORDER BY ordinal_position";
+    ORDER BY table_name, ordinal_position";
 
-/// `?` schema, `?` table.
+/// `?` schema, then the table or `NULL` for every table, twice. One row per key column.
 pub(super) const FOREIGN_KEYS: &str = "
-    SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
+    SELECT table_name, constraint_name, column_name,
+           NULLIF(referenced_table_schema, table_schema),
+           referenced_table_name, referenced_column_name
     FROM information_schema.key_column_usage
-    WHERE table_schema = ?
-    AND table_name = ?
+    WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     AND referenced_table_name IS NOT NULL
-    ORDER BY constraint_name, ordinal_position";
+    ORDER BY table_name, constraint_name, ordinal_position";
+
+/// The columns of the server's own list of check constraints: none before `MySQL` 8.0.16, which
+/// has no such constraints, and a `TABLE_NAME` only in `MariaDB`.
+pub(super) const CHECK_CONSTRAINTS_SHAPE: &str = "
+    SELECT UPPER(column_name)
+    FROM information_schema.columns
+    WHERE table_schema = 'information_schema' AND table_name = 'CHECK_CONSTRAINTS'";
+
+/// `?` schema, then the table or `NULL` for every table, twice. `NOT ENFORCED` ones are left out.
+pub(super) const CHECK_CONSTRAINTS: &str = "
+    SELECT t.table_name, t.constraint_name, c.check_clause
+    FROM information_schema.table_constraints t
+    JOIN information_schema.check_constraints c
+      ON c.constraint_schema = t.constraint_schema AND c.constraint_name = t.constraint_name
+    WHERE t.constraint_type = 'CHECK' AND t.enforced = 'YES'
+    AND t.table_schema = ? AND (? IS NULL OR t.table_name = ?)
+    ORDER BY t.table_name, t.constraint_name";
+
+/// Like [`CHECK_CONSTRAINTS`]. `MariaDB` allows one constraint name on many tables.
+pub(super) const CHECK_CONSTRAINTS_MARIADB: &str = "
+    SELECT table_name, constraint_name, check_clause
+    FROM information_schema.check_constraints
+    WHERE constraint_schema = ? AND (? IS NULL OR table_name = ?)
+    ORDER BY table_name, constraint_name";
 
 /// The server applies this limit to `SELECT` only.
 pub(super) fn set_max_execution_time(limit: Duration) -> String {

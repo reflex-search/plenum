@@ -43,7 +43,7 @@ impl Project {
         let project = Self { root };
         seed(
             &project.db("app.db"),
-            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL CHECK (email LIKE '%@%'));
              CREATE UNIQUE INDEX idx_email ON users (email);
              CREATE VIEW emails AS SELECT email FROM users;
              INSERT INTO users (email) VALUES ('a@x'), ('b@x'), ('c@x'), ('d@x');",
@@ -209,7 +209,7 @@ fn to_flag(name: &str) -> String {
 }
 
 fn to_flags(arguments: &Value) -> Vec<String> {
-    let valued_bools = ["columns", "primary_key", "foreign_keys", "indexes"];
+    let valued_bools = ["columns", "primary_key", "foreign_keys", "indexes", "check_constraints"];
     let mut flags = Vec::new();
     for (name, value) in arguments.as_object().expect("arguments object") {
         let flag = to_flag(name);
@@ -239,12 +239,29 @@ fn introspect_operations_return_the_same_data() {
         json!({ "list_indexes": "users" }),
         json!({ "table": "users" }),
         json!({ "table": "users", "columns": false, "indexes": true }),
+        json!({ "table": "users", "check_constraints": false }),
         json!({ "view": "emails" }),
+        json!({ "describe_schema": true }),
         json!({ "connection": "next", "list_tables": true }),
         json!({ "engine": "sqlite", "file": project.db("next.db"), "list_tables": true }),
         json!({ "dsn": format!("sqlite:{}", text(&project.db("app.db"))), "list_tables": true }),
     ] {
         project.both_data("introspect", &arguments);
+    }
+}
+
+#[test]
+fn describe_schema_and_the_check_selector_apply_on_both_surfaces() {
+    let project = Project::new();
+    let data = project.both_data("introspect", &json!({ "describe_schema": true }));
+    assert_eq!(data["type"], json!("schema_details"));
+    let checks = json!([{ "name": "check_users_0", "expression": "email LIKE '%@%'" }]);
+    assert_eq!(data["tables"][0]["check_constraints"], checks);
+    assert_eq!(data["views"][0]["name"], json!("emails"));
+    for (wanted, expected) in [(true, checks), (false, Value::Null)] {
+        let request = json!({ "table": "users", "check_constraints": wanted });
+        let data = project.both_data("introspect", &request);
+        assert_eq!(data["table"]["check_constraints"], expected);
     }
 }
 
@@ -378,6 +395,11 @@ fn failures_carry_the_same_code() {
         ("introspect", json!({}), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "list_views": true }), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "columns": true }), "INVALID_INPUT"),
+        (
+            "introspect",
+            json!({ "describe_schema": true, "check_constraints": true }),
+            "INVALID_INPUT",
+        ),
         (
             "introspect",
             json!({ "list_tables": true, "diff_against_project_path": "/tmp" }),
@@ -748,7 +770,8 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
             "dsn:string list_databases:boolean list_schemas:boolean list_tables:boolean \
              list_views:boolean list_indexes:string table:string view:string \
              target_database:string schema:string columns:boolean primary_key:boolean \
-             foreign_keys:boolean indexes:boolean diff_against:string \
+             foreign_keys:boolean indexes:boolean check_constraints:boolean \
+             describe_schema:boolean diff_against:string \
              diff_against_project_path:string",
         ),
         (

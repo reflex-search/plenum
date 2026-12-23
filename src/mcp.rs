@@ -28,11 +28,13 @@ const CONNECT: &str = "Test a database connection, or save one. Without 'save': 
     CAPABILITY_VIOLATION.";
 
 const INTROSPECT: &str = "Read database structure. Give exactly one operation: list_databases, \
-    list_schemas, list_tables, list_views, list_indexes, table, view or diff_against. Omit the \
-    connection fields to use the project's default connection, or name a saved one with \
-    'connection'; describe a one-off connection only when none is saved. The result's 'type' names \
-    its shape (table_list, table_details, ...); diff_against returns 'diff' with tables and views \
-    added, removed and changed.";
+    list_schemas, list_tables, list_views, list_indexes, describe_schema, table, view or \
+    diff_against. describe_schema returns every table and view in full, so it saves one call per \
+    table; list the names first when the schema may be large. Omit the connection fields to use \
+    the project's default connection, or name a saved one with 'connection'; describe a one-off \
+    connection only when none is saved. The result's 'type' names its shape (table_list, \
+    table_details, schema_details, ...); diff_against returns 'diff' with tables and views added, \
+    removed and changed.";
 
 const QUERY: &str = "Run one read-only SQL statement. Writes and DDL (INSERT, UPDATE, DELETE, \
     CREATE, DROP, ALTER, ...) always fail with CAPABILITY_VIOLATION: show the user such SQL to run \

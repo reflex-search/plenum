@@ -1117,3 +1117,60 @@ async fn expression_index_lists_each_expression_whole() {
     assert_eq!(indexes[0].columns, ["(lower(a))", "(concat(a, ',', b))", "b"]);
     cleanup(&path);
 }
+
+#[tokio::test]
+async fn enums_checks_and_generated_columns_are_reported() {
+    let (path, config) = seeded_db(
+        "definition",
+        "CREATE TYPE mood AS ENUM ('sad', 'it''s, ok', 'ENUM(''x'')');
+         CREATE TABLE t (a INTEGER DEFAULT 1 CHECK (a > 0), m mood, ms mood[], s VARCHAR,
+             b INTEGER GENERATED ALWAYS AS (a * 2), st STRUCT(m mood), CHECK (a < 9));",
+    );
+    let table = table_details(&config, "t").await;
+    let columns: Vec<_> = table
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.default.as_deref(), c.generated.as_deref()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("a", Some("1"), None),
+            ("m", None, None),
+            ("ms", None, None),
+            ("s", None, None),
+            ("b", None, Some("CAST((a * 2) AS INTEGER)")),
+            ("st", None, None),
+        ]
+    );
+    let moods = Some(["sad", "it's, ok", "ENUM('x')"].map(str::to_string).to_vec());
+    let enums: Vec<_> = table.columns.iter().map(|column| column.enum_values.clone()).collect();
+    assert_eq!(enums, [None, moods.clone(), moods, None, None, None]);
+    let checks: Vec<_> =
+        table.check_constraints.iter().map(|check| check.expression.as_str()).collect();
+    assert_eq!(checks, ["(a > 0)", "(a < 9)"]);
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn describe_schema_holds_every_table_and_view_in_full() {
+    let path = build_parity_fixture();
+    let config = ConnectionConfig::duckdb(path.clone());
+    let result =
+        DuckDbEngine::introspect(&config, &IntrospectOperation::DescribeSchema, None, None).await;
+    let IntrospectResult::SchemaDetails { tables, views } = result.expect("DescribeSchema") else {
+        panic!("Expected SchemaDetails variant");
+    };
+    let names: Vec<_> = tables.iter().map(|table| table.name.as_str()).collect();
+    assert_eq!(names, ["bulk_rows", "customers", "order_items", "orders", "type_matrix"]);
+    for table in tables {
+        let one = serde_json::to_value(table_details(&config, &table.name).await);
+        assert_eq!(serde_json::to_value(table).expect("table"), one.expect("table"));
+    }
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].name, "v_order_totals");
+    assert!(
+        views[0].definition.is_some() && !views[0].materialized && !views[0].columns.is_empty()
+    );
+    cleanup(&path);
+}

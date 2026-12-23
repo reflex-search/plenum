@@ -3,6 +3,7 @@ use mysql_async::{Conn, Value};
 
 use super::connect::{self, build_options};
 use super::explain::{normalize_query_block, normalize_table};
+use super::introspect::{enum_values, plain_expression};
 use super::values::{json_to_param, value_to_json};
 use super::{parse_version, MySqlEngine};
 use crate::engine::{
@@ -268,6 +269,29 @@ async fn test_functional_index_parts_have_no_column_name() {
     let found: Vec<_> =
         indexes.iter().map(|i| (i.name.as_str(), i.unique, i.columns.join(","))).collect();
     assert_eq!(found, [("expression", false, String::new()), ("mixed", true, "a,b".to_string())]);
+}
+
+#[test]
+fn test_enum_values_are_read_as_the_server_writes_them() {
+    let values = |column_type| enum_values(column_type).map(|values| values.join("|"));
+    assert_eq!(values("int unsigned"), None);
+    assert_eq!(values("enum('a')").as_deref(), Some("a"));
+    assert_eq!(values("set('a','b')").as_deref(), Some("a|b"));
+    let quoted = values(r"enum('','x,y','it''s','''',')','\\','n\\n')");
+    assert_eq!(quoted.as_deref(), Some(r"|x,y|it's|'|)|\|n\n"));
+    assert_eq!(values(r"enum('\0\n\r\Z')").as_deref(), Some("\0\n\rZ"));
+}
+
+/// Expected texts are from `MySQL` 8.0, `MySQL` 5.7 and `MariaDB` 11.4.
+#[test]
+fn test_only_escaped_expressions_are_unescaped() {
+    for (stored, plain) in [
+        (r"concat(`a`,_utf8mb4\'-\\\\x\\\'\')", r"concat(`a`,_utf8mb4'-\\x\'')"),
+        (r"concat(`col`,'-\\x\'')", r"concat(`col`,'-\\x\'')"),
+        ("(`id` * 2)", "(`id` * 2)"),
+    ] {
+        assert_eq!(plain_expression(stored.to_string()), plain);
+    }
 }
 
 /// `MAX_EXECUTION_TIME` must not fire first: `SLEEP` swallows it and reports success.

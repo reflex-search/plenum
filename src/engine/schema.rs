@@ -35,6 +35,10 @@ pub struct TableInfo {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub indexes: Vec<IndexInfo>,
 
+    /// Check constraints that the engine enforces
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_constraints: Vec<CheckConstraintInfo>,
+
     /// Table-level comment or description; null when not set or not supported by the engine
     pub comment: Option<String>,
 
@@ -43,13 +47,17 @@ pub struct TableInfo {
 }
 
 /// Column information
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ColumnInfo {
     /// Column name
     pub name: String,
 
-    /// Column data type (engine-specific)
+    /// The engine's own full type text, such as `character varying(255)` or `int unsigned`
     pub data_type: String,
+
+    /// Allowed values in the engine's order; absent when the type is not an enum
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<String>>,
 
     /// Whether column allows NULL values
     pub nullable: bool,
@@ -57,6 +65,10 @@ pub struct ColumnInfo {
     /// Default value (if any)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
+
+    /// Expression that computes the column; absent when the column is not generated
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generated: Option<String>,
 
     /// Column comment; null when not set or not supported by the engine
     pub comment: Option<String>,
@@ -71,11 +83,25 @@ pub struct ForeignKeyInfo {
     /// Column names in this table
     pub columns: Vec<String>,
 
+    /// Schema of the referenced table; absent when it is the schema of this table
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub referenced_schema: Option<String>,
+
     /// Referenced table name
     pub referenced_table: String,
 
     /// Referenced column names
     pub referenced_columns: Vec<String>,
+}
+
+/// Check constraint information
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CheckConstraintInfo {
+    /// Check constraint name; made up from the table name when the engine stores none
+    pub name: String,
+
+    /// The condition, as the engine writes it
+    pub expression: String,
 }
 
 /// Index information
@@ -84,11 +110,15 @@ pub struct IndexInfo {
     /// Index name
     pub name: String,
 
-    /// Column names included in the index
+    /// Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`
     pub columns: Vec<String>,
 
     /// Whether this is a unique index
     pub unique: bool,
+
+    /// Present and true when a condition limits the index, so `unique` holds only for some rows
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// What to introspect; each operation has a matching [`IntrospectResult`] variant.
@@ -125,10 +155,13 @@ pub enum IntrospectOperation {
         /// View name to introspect
         name: String,
     },
+
+    /// Get full details for every table and view
+    DescribeSchema,
 }
 
 /// Which parts of a table to include; the default is all of them.
-#[expect(clippy::struct_excessive_bools, reason = "four independent selectors")]
+#[expect(clippy::struct_excessive_bools, reason = "five independent selectors")]
 #[derive(Debug, Clone)]
 pub struct TableFields {
     /// Include column information
@@ -139,11 +172,13 @@ pub struct TableFields {
     pub foreign_keys: bool,
     /// Include indexes
     pub indexes: bool,
+    /// Include check constraints
+    pub check_constraints: bool,
 }
 
 impl Default for TableFields {
     fn default() -> Self {
-        Self { columns: true, primary_key: true, foreign_keys: true, indexes: true }
+        Self::all()
     }
 }
 
@@ -151,14 +186,13 @@ impl TableFields {
     /// Create field selectors with all fields enabled
     #[must_use]
     pub const fn all() -> Self {
-        Self { columns: true, primary_key: true, foreign_keys: true, indexes: true }
-    }
-
-    /// Create field selectors with specific fields enabled
-    #[must_use]
-    #[expect(clippy::fn_params_excessive_bools, reason = "four independent selectors")]
-    pub const fn new(columns: bool, primary_key: bool, foreign_keys: bool, indexes: bool) -> Self {
-        Self { columns, primary_key, foreign_keys, indexes }
+        Self {
+            columns: true,
+            primary_key: true,
+            foreign_keys: true,
+            indexes: true,
+            check_constraints: true,
+        }
     }
 }
 
@@ -210,6 +244,14 @@ pub enum IntrospectResult {
         /// View information
         view: ViewInfo,
     },
+
+    /// Every table and view of a schema with full details, sorted by name
+    SchemaDetails {
+        /// Tables
+        tables: Vec<TableInfo>,
+        /// Views, with their definitions
+        views: Vec<ViewInfo>,
+    },
 }
 
 /// Index summary (used in `ListIndexes` operation)
@@ -224,7 +266,11 @@ pub struct IndexSummary {
     /// Whether this is a unique index
     pub unique: bool,
 
-    /// Column names included in the index
+    /// Present and true when a condition limits the index, so `unique` holds only for some rows
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+
+    /// Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`
     pub columns: Vec<String>,
 }
 
@@ -241,6 +287,10 @@ pub struct ViewInfo {
     /// View definition (SQL source, if available)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
+
+    /// Present and true for a materialized view, which stores its rows until it is refreshed
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub materialized: bool,
 
     /// View columns
     pub columns: Vec<ColumnInfo>,
@@ -304,6 +354,12 @@ pub struct TableDiff {
     /// Foreign keys present in the base connection but not in the diff-against
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub foreign_keys_removed: Vec<ForeignKeyInfo>,
+    /// Check constraints present in the diff-against connection but not in the base
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_constraints_added: Vec<CheckConstraintInfo>,
+    /// Check constraints present in the base connection but not in the diff-against
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_constraints_removed: Vec<CheckConstraintInfo>,
 }
 
 /// Structural diff of a single view between two schemas
@@ -314,6 +370,9 @@ pub struct ViewDiff {
     /// SQL definition change; present only when the definition differs
     #[serde(skip_serializing_if = "Option::is_none")]
     pub definition_changed: Option<DefinitionChange>,
+    /// Whether the diff-against view is materialized; present only when the base differs
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materialized_changed: Option<bool>,
     /// Columns present in the diff-against connection but not in the base
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns_added: Vec<ColumnInfo>,
