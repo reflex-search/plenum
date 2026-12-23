@@ -281,6 +281,9 @@ Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell
 - A MySQL index on the start of a column is listed with its length, as `code(10)`.
 - MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
 - MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
+- MySQL hides columns from a user with rights to only some of them. The table or view is then marked `incomplete`: columns, keys, indexes and checks can be missing, but a listed key is whole. Foreign keys are left out. In a diff, `incomplete` means that a difference may only be a missing right. `INVISIBLE` columns that the user may not read are not noticed.
+- PostgreSQL lists every column of a table that the role has any right to, also those it may not read.
+- `invalid` marks a PostgreSQL index that failed to build or is still being built. It guarantees nothing, so its `unique` is false.
 
 #### Examples
 

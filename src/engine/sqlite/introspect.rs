@@ -74,6 +74,7 @@ fn list_indexes(conn: &Connection, table: Option<&str>) -> Result<Vec<IndexSumma
             table: row.get(1)?,
             unique: row.get(2)?,
             partial: row.get(3)?,
+            invalid: false,
             columns: Vec::new(),
         })
     })?;
@@ -137,6 +138,7 @@ fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<
         check_constraints: if fields.check_constraints { checks } else { Vec::new() },
         comment: None,
         row_estimate: row_estimate(conn, name),
+        incomplete: false,
     })
 }
 
@@ -212,6 +214,7 @@ fn table_indexes(conn: &Connection, table: &str) -> Result<Vec<IndexInfo>> {
             columns: Vec::new(),
             unique: row.get(1)?,
             partial: row.get(2)?,
+            invalid: false,
         })
     })?;
     for index in &mut indexes {
@@ -233,7 +236,14 @@ fn view_details(conn: &Connection, name: &str) -> Result<ViewInfo> {
         .map_err(driver_error("read view definition"))?
         .ok_or_else(|| PlenumError::invalid_input(format!("View '{name}' not found")))?;
     let columns = columns(conn, name)?.into_iter().map(|column| column.info).collect();
-    Ok(ViewInfo { name: name.to_string(), schema: None, definition, materialized: false, columns })
+    Ok(ViewInfo {
+        name: name.to_string(),
+        schema: None,
+        definition,
+        materialized: false,
+        columns,
+        incomplete: false,
+    })
 }
 
 #[cfg(test)]

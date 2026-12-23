@@ -1,11 +1,11 @@
 //! Schema introspection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Params, Row};
+use mysql_async::{Conn, Error, Params, Row};
 
-use super::error::engine_error;
+use super::error::{engine_error, is_access_denied};
 use super::sql;
 use super::values::column;
 use crate::engine::{
@@ -125,6 +125,7 @@ async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<V
                 table,
                 unique: column::<i64>(row, 2, "non_unique flag")? == 0,
                 partial: false,
+                invalid: false,
                 columns: vec![part],
             }),
         }
@@ -141,6 +142,7 @@ async fn tables(
 ) -> Result<Vec<TableInfo>> {
     let scope = one_or_all(schema, table);
     let rows = query(conn, sql::TABLES, scope, "query tables").await?;
+    let incomplete = with_hidden_columns(conn, schema, &rows).await?;
     let mut columns = if fields.columns {
         by_table(conn, sql::COLUMNS, scope, column_info).await?
     } else {
@@ -153,12 +155,13 @@ async fn tables(
     };
     let mut foreign_keys =
         if fields.foreign_keys { foreign_keys(conn, scope).await? } else { BTreeMap::new() };
+    foreign_keys.retain(|table, _| !incomplete.contains(table));
     let mut table_indexes: BTreeMap<String, Vec<IndexInfo>> = BTreeMap::new();
     if fields.indexes {
-        for IndexSummary { name, table, unique, partial, columns } in
+        for IndexSummary { name, table, unique, partial, invalid, columns } in
             indexes(conn, schema, table).await?
         {
-            let index = IndexInfo { name, columns, unique, partial };
+            let index = IndexInfo { name, columns, unique, partial, invalid };
             table_indexes.entry(table).or_default().push(index);
         }
     }
@@ -179,6 +182,7 @@ async fn tables(
                 check_constraints: checks.remove(&name).unwrap_or_default(),
                 comment: non_empty(column(row, 1, "table comment")?),
                 row_estimate: column(row, 2, "row estimate")?,
+                incomplete: incomplete.contains(&name),
                 name,
             })
         })
@@ -189,6 +193,7 @@ async fn tables(
 async fn views(conn: &mut Conn, schema: &str, view: Option<&str>) -> Result<Vec<ViewInfo>> {
     let scope = one_or_all(schema, view);
     let rows = query(conn, sql::VIEWS, scope, "query views").await?;
+    let incomplete = with_hidden_columns(conn, schema, &rows).await?;
     let mut columns = by_table(conn, sql::COLUMNS, scope, column_info).await?;
     rows.iter()
         .map(|row| {
@@ -198,10 +203,36 @@ async fn views(conn: &mut Conn, schema: &str, view: Option<&str>) -> Result<Vec<
                 definition: non_empty(column(row, 1, "view definition")?),
                 materialized: false,
                 columns: columns.remove(&name).unwrap_or_default(),
+                incomplete: incomplete.contains(&name),
                 name,
             })
         })
         .collect()
+}
+
+/// Those of the listed tables or views that have columns the user may not read. The server is
+/// asked about each one only when the user has rights to single columns, or keeps its rights secret.
+async fn with_hidden_columns(
+    conn: &mut Conn,
+    schema: &str,
+    tables: &[Row],
+) -> Result<BTreeSet<String>> {
+    let grants: mysql_async::Result<Vec<String>> = conn.query(sql::GRANTS).await;
+    if grants.is_ok_and(|grants| grants.iter().all(|grant| !grant.contains('('))) {
+        return Ok(BTreeSet::new());
+    }
+    let mut hidden = BTreeSet::new();
+    for row in tables {
+        let table: String = column(row, 0, "table name")?;
+        match conn.prep(sql::every_column(schema, &table)).await {
+            Err(e) if is_access_denied(&e) => {
+                hidden.insert(table);
+            }
+            Ok(_) | Err(Error::Server(_)) => {}
+            Err(e) => return Err(engine_error("look for hidden columns", &e)),
+        }
+    }
+    Ok(hidden)
 }
 
 /// The rows of a query for one table or all, grouped by the table name in the first column.

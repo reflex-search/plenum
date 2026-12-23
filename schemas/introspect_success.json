@@ -170,6 +170,10 @@
             "type": "string"
           }
         },
+        "invalid": {
+          "description": "Present and true when building the index failed or is not finished; `unique` is then false",
+          "type": "boolean"
+        },
         "name": {
           "description": "Index name",
           "type": "string"
@@ -179,7 +183,7 @@
           "type": "boolean"
         },
         "unique": {
-          "description": "Whether this is a unique index",
+          "description": "Whether the index guarantees unique values",
           "type": "boolean"
         }
       }
@@ -201,6 +205,10 @@
             "type": "string"
           }
         },
+        "invalid": {
+          "description": "Present and true when building the index failed or is not finished; `unique` is then false",
+          "type": "boolean"
+        },
         "name": {
           "description": "Index name",
           "type": "string"
@@ -214,7 +222,7 @@
           "type": "string"
         },
         "unique": {
-          "description": "Whether this is a unique index",
+          "description": "Whether the index guarantees unique values",
           "type": "boolean"
         }
       }
@@ -513,6 +521,10 @@
             "$ref": "#/definitions/ForeignKeyInfo"
           }
         },
+        "incomplete": {
+          "description": "Present and true when the user may not see every column. Any other part can then be missing too, but a listed key, index or check is always whole",
+          "type": "boolean"
+        },
         "indexes": {
           "description": "Indexes",
           "type": "array",
@@ -572,6 +584,10 @@
             "string",
             "null"
           ]
+        },
+        "incomplete": {
+          "description": "Present and true when the user may not see every column",
+          "type": "boolean"
         },
         "materialized": {
           "description": "Present and true for a materialized view, which stores its rows until it is refreshed",

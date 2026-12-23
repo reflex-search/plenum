@@ -98,6 +98,7 @@ fn table_diff_is_nonempty(d: &TableDiff) -> bool {
         || !d.foreign_keys_removed.is_empty()
         || !d.check_constraints_added.is_empty()
         || !d.check_constraints_removed.is_empty()
+        || d.incomplete
 }
 
 fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
@@ -124,6 +125,7 @@ fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
         foreign_keys_removed,
         check_constraints_added,
         check_constraints_removed,
+        incomplete: base.incomplete || target.incomplete,
     }
 }
 
@@ -236,6 +238,7 @@ fn diff_views(base: &[ViewInfo], target: &[ViewInfo]) -> (Vec<String>, Vec<Strin
 fn view_diff_is_nonempty(d: &ViewDiff) -> bool {
     d.definition_changed.is_some()
         || d.materialized_changed.is_some()
+        || d.incomplete
         || !d.columns_added.is_empty()
         || !d.columns_removed.is_empty()
         || !d.columns_changed.is_empty()
@@ -259,6 +262,7 @@ fn diff_single_view(base: &ViewInfo, target: &ViewInfo) -> ViewDiff {
         columns_added,
         columns_removed,
         columns_changed,
+        incomplete: base.incomplete || target.incomplete,
     }
 }
 
@@ -290,6 +294,7 @@ mod tests {
             check_constraints: vec![],
             comment: None,
             row_estimate: None,
+            incomplete: false,
         }
     }
 
@@ -300,6 +305,7 @@ mod tests {
             definition: definition.map(str::to_string),
             materialized: false,
             columns: cols,
+            incomplete: false,
         }
     }
 
@@ -416,6 +422,7 @@ mod tests {
             columns: vec!["email".to_string()],
             unique: true,
             partial: false,
+            invalid: false,
         };
         let base = vec![make_table("users", vec![make_col("id", "int", false)])];
         let mut target_t = make_table("users", vec![make_col("id", "int", false)]);
@@ -511,7 +518,7 @@ mod tests {
 
     fn index(columns: &[&str], unique: bool) -> IndexInfo {
         let columns = columns.iter().map(ToString::to_string).collect();
-        IndexInfo { name: "i".to_string(), columns, unique, partial: false }
+        IndexInfo { name: "i".to_string(), columns, unique, partial: false, invalid: false }
     }
 
     fn foreign_key(referenced_table: &str) -> ForeignKeyInfo {
@@ -560,6 +567,11 @@ mod tests {
                 indexes: vec![IndexInfo { partial: true, ..index(&["a"], false) }],
                 ..base.clone()
             },
+            TableInfo {
+                indexes: vec![IndexInfo { invalid: true, ..index(&["a"], false) }],
+                ..base.clone()
+            },
+            TableInfo { incomplete: true, ..base.clone() },
             TableInfo { check_constraints: vec![], ..base.clone() },
             TableInfo { check_constraints: vec![check("a > 1")], ..base.clone() },
             TableInfo { foreign_keys: vec![], ..base.clone() },
@@ -569,6 +581,7 @@ mod tests {
                 let (_, _, changed) =
                     diff_tables(std::slice::from_ref(from), std::slice::from_ref(to));
                 assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+                assert_eq!(changed[0].incomplete, from.incomplete || to.incomplete);
             }
         }
     }
@@ -599,11 +612,15 @@ mod tests {
             make_view("v", Some("SELECT 1"), vec![a, make_col("b", "int", false)]),
             make_view("v", Some("SELECT 1"), vec![]),
             ViewInfo { materialized: true, ..base.clone() },
+            ViewInfo { incomplete: true, ..base.clone() },
             make_view("v", Some("SELECT 1"), vec![make_col("a", "text", false)]),
         ] {
-            let (_, _, changed) =
-                diff_views(std::slice::from_ref(&base), std::slice::from_ref(&target));
-            assert_eq!(changed.len(), 1, "{target:?}");
+            for (from, to) in [(&base, &target), (&target, &base)] {
+                let (_, _, changed) =
+                    diff_views(std::slice::from_ref(from), std::slice::from_ref(to));
+                assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+                assert_eq!(changed[0].incomplete, from.incomplete || to.incomplete);
+            }
         }
     }
 }

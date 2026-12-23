@@ -45,3 +45,37 @@ GRANT ALL ON plenum_other.* TO 'plenum'@'%';
 CREATE USER 'plenum_reader'@'%' IDENTIFIED BY 'plenum_pw';
 GRANT SELECT ON plenum_test.* TO 'plenum_reader'@'%';
 GRANT SELECT ON plenum_other.* TO 'plenum_reader'@'%';
+
+-- A user who may read single columns, by a role. The server hides the others,
+-- and their part of a key.
+CREATE TABLE seats (
+    room  INT NOT NULL,
+    place INT NOT NULL,
+    PRIMARY KEY (place, room)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE bookings (
+    room  INT NOT NULL,
+    place INT NOT NULL,
+    price INT NOT NULL,
+    PRIMARY KEY (place, room),
+    UNIQUE KEY bookings_price (price, room),
+    CONSTRAINT ck_bookings CHECK (price > place),
+    CONSTRAINT fk_bookings FOREIGN KEY (place, room) REFERENCES seats (place, room)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4;
+
+CREATE TABLE refunds LIKE bookings;
+ALTER TABLE refunds
+    ADD CONSTRAINT fk_refunds FOREIGN KEY (place, room) REFERENCES seats (place, room);
+
+CREATE VIEW v_bookings AS SELECT room, place FROM bookings;
+
+CREATE ROLE 'plenum_columns';
+GRANT SELECT (room) ON plenum_test.bookings TO 'plenum_columns';
+GRANT SELECT (room) ON plenum_test.v_bookings TO 'plenum_columns';
+GRANT SELECT (room, place, price) ON plenum_test.refunds TO 'plenum_columns';
+-- A right on the whole table that does not show its columns.
+GRANT DELETE ON plenum_test.bookings TO 'plenum_columns';
+CREATE USER 'plenum_column_reader'@'%' IDENTIFIED BY 'plenum_pw';
+GRANT 'plenum_columns' TO 'plenum_column_reader'@'%';
+SET DEFAULT ROLE 'plenum_columns' TO 'plenum_column_reader'@'%';
