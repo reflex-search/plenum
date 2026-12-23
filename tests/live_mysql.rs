@@ -1751,30 +1751,38 @@ mysql_matrix!(
     query_pages_end_with_the_rows
 );
 
-/// A query that is left early or times out does not go on in the server, although this one would
-/// send its next row only after 60 seconds. The server may need 5 seconds longer than the client:
-/// Plenum only closes the connection.
+/// Plenum only closes the connection of a query it abandons. One that is sending rows ends at
+/// once, although it has billions left. One that is busy ends at the server's own time limit,
+/// 5 seconds after the client's.
 fn query_left_early_ends_on_the_server(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
 
-    let slow = format!(
-        "SELECT REPEAT('x', 40000), SLEEP(IF(n > 5, 60, 0)) AS {tag} FROM bulk_rows ORDER BY n"
-    );
-    let envelope = limited(&home, &dsn, &slow, &["--max-rows", "2"]);
-    assert_eq!(envelope["meta"]["rows_returned"], 2, "{tag}");
-    let envelope = limited(&home, &dsn, &slow, &["--timeout-ms", "1000"]);
-    assert_eq!(error_code(&envelope), "QUERY_TIMEOUT", "{envelope}");
+    let ends_within = |marker: &str, seconds: u64| {
+        let still_there = format!(
+            "SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.processlist
+             WHERE info LIKE '%AS {marker} FROM%' AND id <> CONNECTION_ID()"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0")
+            != Some(&Value::from("0"))
+        {
+            assert!(std::time::Instant::now() < deadline, "the server still runs {marker}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
 
-    let still_there = format!(
-        "SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.processlist
-         WHERE info LIKE '%AS {tag} FROM%' AND id <> CONNECTION_ID()"
+    let sending = format!(
+        "SELECT REPEAT('x', 300) AS {tag}_sending FROM bulk_rows a JOIN bulk_rows b JOIN bulk_rows"
     );
-    let gone = (0..100).any(|_| {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0") == Some(&Value::from("0"))
-    });
-    assert!(gone, "the server is still running the query");
+    let envelope = limited(&home, &dsn, &sending, &["--max-rows", "2"]);
+    assert_eq!(envelope["meta"]["rows_returned"], 2, "{envelope}");
+    ends_within(&format!("{tag}_sending"), 5);
+
+    let busy = format!("SELECT SLEEP(60) AS {tag}_busy FROM bulk_rows");
+    let envelope = limited(&home, &dsn, &busy, &["--timeout-ms", "500"]);
+    assert_eq!(error_code(&envelope), "QUERY_TIMEOUT", "{envelope}");
+    ends_within(&format!("{tag}_busy"), 15);
 
     let _ = std::fs::remove_dir_all(&home);
 }
