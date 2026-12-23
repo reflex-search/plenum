@@ -85,7 +85,7 @@ pub struct ConnectionFields {
     #[schemars(schema_with = "ssl_mode_schema")]
     pub ssl_mode: Option<SslMode>,
 
-    /// PEM CA certificate path. Required by verify-ca and verify-full.
+    /// PEM CA certificates path. Required by verify-ca and verify-full, which trust no others.
     #[arg(long)]
     pub ssl_ca: Option<PathBuf>,
 

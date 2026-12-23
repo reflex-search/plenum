@@ -2332,17 +2332,69 @@ fn postgres16_a_byte_limit_bounds_the_memory() {
     }
 }
 
-/// The test server has no TLS, so a DSN that asks for it must not connect.
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn postgres16_sslmode_in_a_dsn_is_applied() {
     let dsn = require_dsn(POSTGRES_DSN_VAR);
     let home = scratch_home("dsn_sslmode");
 
-    let connected = limited(&home, &format!("{dsn}?sslmode=disable"), "SELECT 1", &[]);
-    assert_eq!(connected["ok"], true, "{connected}");
-    let refused = limited(&home, &format!("{dsn}?sslmode=require"), "SELECT 1", &[]);
-    assert_eq!(refused["error"]["code"], "CONNECTION_FAILED", "{refused}");
+    let encrypted = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
+    for (options, expected) in
+        [("", false), ("?sslmode=disable", false), ("?sslmode=require", true)]
+    {
+        let envelope = limited(&home, &format!("{dsn}{options}"), encrypted, &[]);
+        assert_eq!(envelope["data"]["rows"], json!([[expected]]), "{options}: {envelope}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The server's certificate names only localhost. The last case makes its CA one that the system
+/// trusts, which must not count.
+#[tokio::test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+async fn postgres16_tls_modes_check_what_they_promise() {
+    let by_address = require_dsn(POSTGRES_DSN_VAR);
+    let by_name = by_address.replace("127.0.0.1", "localhost");
+    assert_ne!(by_name, by_address);
+    let home = scratch_home("tls_modes");
+    let (client, connection) =
+        tokio_postgres::connect(&by_address, tokio_postgres::NoTls).await.expect("connect");
+    let connection = tokio::spawn(connection);
+    let read = "SELECT pg_read_file('ca.pem'), pg_read_file('other_ca.pem')";
+    let row = client.query_one(read, &[]).await.expect("read the CA certificates");
+    let (ca, other_ca): (String, String) = (row.get(0), row.get(1));
+    drop(client);
+    connection.await.unwrap().unwrap();
+    let file = |name: &str, content: String| {
+        let path = home.join(name);
+        std::fs::write(&path, content).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let bundle = file("bundle.pem", format!("{other_ca}{ca}"));
+    let empty = file("empty.pem", String::new());
+    let (ca, other_ca) = (file("ca.pem", ca), file("other_ca.pem", other_ca));
+
+    for (dsn, mode, authority, system, accepted) in [
+        (&by_address, "verify-ca", &ca, None, true),
+        (&by_address, "verify-ca", &bundle, None, true),
+        (&by_address, "verify-full", &ca, None, false),
+        (&by_name, "verify-full", &ca, None, true),
+        (&by_name, "verify-full", &bundle, None, true),
+        (&by_name, "verify-ca", &other_ca, None, false),
+        (&by_name, "verify-ca", &empty, Some(&ca), false),
+        (&by_name, "verify-ca", &other_ca, Some(&ca), false),
+        (&by_name, "verify-full", &other_ca, Some(&ca), false),
+    ] {
+        let args =
+            ["query", "--dsn", dsn, "--sql", "SELECT 1", "--ssl-mode", mode, "--ssl-ca", authority];
+        let system: Vec<_> = system.map(|ca| ("SSL_CERT_FILE", ca.as_str())).into_iter().collect();
+        let (_, stdout) = run_plenum_env(&home, &args, &system);
+        let envelope = assert_envelope(&stdout, accepted, "query");
+        if !accepted {
+            assert_eq!(envelope["error"]["code"], "CONNECTION_FAILED", "{envelope}");
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&home);
 }

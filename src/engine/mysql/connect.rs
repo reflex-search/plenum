@@ -105,5 +105,7 @@ fn verify_ca(tls: &TlsConfig, mode: &str) -> Result<SslOpts> {
             "sslmode={mode} requires a CA certificate (--ssl-ca)"
         ))
     })?;
-    Ok(SslOpts::default().with_root_certs(vec![path.clone().into()]))
+    Ok(SslOpts::default()
+        .with_root_certs(vec![path.clone().into()])
+        .with_disable_built_in_roots(true))
 }

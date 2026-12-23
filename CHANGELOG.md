@@ -25,6 +25,7 @@ Nothing yet.
 ### Security
 
 - PostgreSQL: `--ssl-mode` `require`, `verify-ca` and `verify-full` no longer fall back to an unencrypted connection when the server, or someone between it and Plenum, says that it has no TLS. The connection fails instead
+- `verify-ca` and `verify-full` trust only the certificates in `--ssl-ca`, as documented. PostgreSQL also trusted every authority that the system trusts, and MySQL a built-in list of public ones. On PostgreSQL the file may now hold several certificates; only the first was read
 
 ### Added
 

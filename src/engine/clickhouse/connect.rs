@@ -216,16 +216,10 @@ fn tls_connector(tls: &TlsConfig) -> Result<Option<native_tls::TlsConnector>> {
             builder.danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true);
         }
         SslMode::VerifyCa => {
-            builder
-                .disable_built_in_roots(true)
-                .add_root_certificate(ca_certificate(tls, "verify-ca")?)
-                .danger_accept_invalid_hostnames(true);
+            trust_only(&mut builder, ca_certificates(tls, "verify-ca")?);
+            builder.danger_accept_invalid_hostnames(true);
         }
-        SslMode::VerifyFull => {
-            builder
-                .disable_built_in_roots(true)
-                .add_root_certificate(ca_certificate(tls, "verify-full")?);
-        }
+        SslMode::VerifyFull => trust_only(&mut builder, ca_certificates(tls, "verify-full")?),
     }
     if let (Some(cert), Some(key)) = (&tls.client_cert, &tls.client_key) {
         let cert = read_file(cert, "client certificate")?;
@@ -240,14 +234,28 @@ fn tls_connector(tls: &TlsConfig) -> Result<Option<native_tls::TlsConnector>> {
         .map_err(|_| PlenumError::connection_failed("Failed to build TLS connector"))
 }
 
-fn ca_certificate(tls: &TlsConfig, mode: &str) -> Result<native_tls::Certificate> {
+/// Trust these certificates and not the ones that the system trusts.
+fn trust_only(
+    builder: &mut native_tls::TlsConnectorBuilder,
+    certificates: Vec<native_tls::Certificate>,
+) {
+    builder.disable_built_in_roots(true);
+    for certificate in certificates {
+        builder.add_root_certificate(certificate);
+    }
+}
+
+/// Every certificate in the CA file.
+fn ca_certificates(tls: &TlsConfig, mode: &str) -> Result<Vec<native_tls::Certificate>> {
     let path = tls.ca_cert.as_ref().ok_or_else(|| {
         PlenumError::connection_failed(format!(
             "sslmode={mode} requires a CA certificate (--ssl-ca)"
         ))
     })?;
-    native_tls::Certificate::from_pem(&read_file(path, "CA certificate")?)
-        .map_err(|_| PlenumError::connection_failed("Failed to parse CA certificate"))
+    native_tls::Certificate::stack_from_pem(&read_file(path, "CA certificate")?)
+        .ok()
+        .filter(|certificates| !certificates.is_empty())
+        .ok_or_else(|| PlenumError::connection_failed("Failed to parse CA certificate"))
 }
 
 fn read_file(path: &Path, what: &str) -> Result<Vec<u8>> {

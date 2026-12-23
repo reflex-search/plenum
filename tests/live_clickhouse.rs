@@ -837,13 +837,18 @@ async fn clickhouse_tls_modes_check_what_they_promise() {
     assert_ne!(by_name, by_address, "the server's certificate names only localhost");
     let files = Certificates::fetch().await;
     let (ca, other_ca) = (files.path("ca.pem"), files.path("other_ca.pem"));
+    let bundle = files.path("bundle.pem");
+    let both = [&other_ca, &ca].map(|file| std::fs::read_to_string(file).unwrap()).concat();
+    std::fs::write(&bundle, both).unwrap();
     let run = |dsn: &str, tls: &[&str]| query_with(dsn, "SELECT 1", tls);
 
     for (dsn, mode, authority, accepted) in [
         (&by_address, "require", None, true),
         (&by_address, "verify-ca", Some(&ca), true),
+        (&by_address, "verify-ca", Some(&bundle), true),
         (&by_name, "verify-ca", Some(&other_ca), false),
         (&by_name, "verify-full", Some(&ca), true),
+        (&by_name, "verify-full", Some(&bundle), true),
         (&by_address, "verify-full", Some(&ca), false),
         (&by_name, "verify-full", Some(&other_ca), false),
         (&by_name, "disable", None, false),

@@ -131,8 +131,8 @@ Manage database connection configurations (interactive or non-interactive).
 | `--database <DATABASE>` | — | Database name (postgres/mysql/clickhouse) |
 | `--file <FILE>` | — | SQLite/DuckDB file path |
 | `--save <LOCATION>` | — | Save location: `local` (`.plenum/config.json`) or `global` (`~/.config/plenum/connections.json`) |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse) |
-| `--ssl-ca <PATH>` | — | PEM CA certificate for TLS verification (required for `verify-ca`/`verify-full`) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse). On MySQL `verify-ca` also checks the host name, because of a bug in the driver |
+| `--ssl-ca <PATH>` | — | PEM file with one or more CA certificates (required for `verify-ca`/`verify-full`). Only these are trusted, not the system's |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
 | `--test` | — | Test connection liveness and return server metadata, including whether the database user could write, without saving config |
@@ -242,8 +242,8 @@ Inspect database schema and return structured JSON.
 | `--password-env <VAR>`, `--password-command <CMD>`, `--keychain-service` with `--keychain-account` | — | Password by reference, as in `connect` |
 | `--database <DATABASE>` | — | Database override |
 | `--file <FILE>` | — | SQLite/DuckDB file override |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse) |
-| `--ssl-ca <PATH>` | — | PEM CA certificate (required for `verify-ca`/`verify-full`) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse). On MySQL `verify-ca` also checks the host name, because of a bug in the driver |
+| `--ssl-ca <PATH>` | — | PEM file with one or more CA certificates (required for `verify-ca`/`verify-full`). Only these are trusted, not the system's |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (pair with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (pair with `--ssl-cert`) |
 

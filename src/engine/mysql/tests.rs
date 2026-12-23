@@ -280,6 +280,17 @@ fn test_mysql_verify_full_requires_ca_cert() {
     assert!(!msg.contains('/'), "must not contain file path: {msg}");
 }
 
+/// The driver's own default also trusts its built-in public authorities.
+#[test]
+fn only_the_given_ca_is_trusted() {
+    for sslmode in [SslMode::VerifyCa, SslMode::VerifyFull] {
+        let (ca_cert, client_cert, client_key) = (Some("ca.pem".into()), None, None);
+        let tls = Some(TlsConfig { sslmode, ca_cert, client_cert, client_key });
+        let options = build_options(&ConnectionConfig { tls, ..local_config("test") }).unwrap();
+        assert!(mysql_async::Opts::from(options).ssl_opts().unwrap().disable_built_in_roots());
+    }
+}
+
 #[test]
 fn test_mysql_require_mode_builds_without_ca() {
     let mut config = local_config("test");
