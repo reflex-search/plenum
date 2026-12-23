@@ -358,6 +358,7 @@ mod tests {
                 database: Some("app".to_string()),
                 file: None,
                 tls: None,
+                isolated: false,
             },
             password_env: None,
             password_command: None,

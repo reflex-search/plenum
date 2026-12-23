@@ -58,6 +58,7 @@ fn test_missing_database_error() {
         database: None,
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = build_options(&config);
@@ -142,6 +143,7 @@ async fn test_validate_connection_missing_host() {
         database: Some("test".to_string()),
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = MySqlEngine::validate_connection(&config).await;

@@ -73,6 +73,8 @@ impl Project {
             .env("XDG_CONFIG_HOME", self.path("home"))
             .env("PLENUM_FLAGS_DSN", format!("sqlite:{}", self.path("app.db")))
             .env("PLENUM_FLAGS_ANY_DSN", "postgres://u:p@127.0.0.1:1/*")
+            .env("PLENUM_FLAGS_DUCKDB", format!("duckdb:{}", self.path("app.duckdb")))
+            .env("PLENUM_FLAGS_MEMORY", "duckdb::memory:")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -387,4 +389,151 @@ fn the_agent_is_told_the_ceilings() {
         assert!(description.contains(&format!("ceiling is {ceiling}")), "{description}");
     }
     assert_eq!(query["max_bytes"], properties(&unlimited[1])["max_bytes"]);
+}
+
+#[test]
+fn a_timing_says_when_a_ceiling_cut_the_rows() {
+    let project = Project::new("timing");
+    let path = project.path("");
+    let count = |max_rows: &str| {
+        let flags = ["--project-path", &path, "--name", "app", "--max-rows", max_rows];
+        let arguments = json!({ "sql": "SELECT id FROM users", "time_only": true });
+        let mut data = project.call(&flags, "query", &arguments).data;
+        data.as_object_mut().unwrap().remove("execution_ms");
+        data
+    };
+    assert_eq!(count("2"), json!({ "rows_matched": 2, "rows_truncated": true }));
+    assert_eq!(count("3"), json!({ "rows_matched": 3 }));
+}
+
+fn queries<'a>(statements: &[String]) -> Vec<(&'a str, Value)> {
+    statements.iter().map(|sql| ("query", json!({ "sql": sql }))).collect()
+}
+
+/// `SQLite` needs no setting of its own: nothing it is built with opens a second file. A module
+/// that is new here must be shown to read only the bound database before it joins the list.
+#[test]
+fn sql_on_sqlite_reaches_no_other_file() {
+    let project = Project::new("sqlite-files");
+    let locked = project.locked_to("app");
+    let other = project.path("other.db");
+    let statements = [
+        format!("ATTACH '{other}' AS o"),
+        format!("ATTACH 'file:{other}?mode=ro' AS o"),
+        format!("SELECT * FROM '{other}'"),
+        format!("SELECT * FROM \"file:{other}?mode=ro\".secrets"),
+        format!("SELECT * FROM '{other}'.secrets"),
+        format!("SELECT readfile('{other}')"),
+        format!("SELECT * FROM fsdir('{other}')"),
+        format!("SELECT * FROM csv('{other}')"),
+        format!("SELECT load_extension('{other}')"),
+        format!("SELECT * FROM pragma_table_info('secrets', '{other}')"),
+        format!("SELECT * FROM dbstat('{other}')"),
+        format!("CREATE VIRTUAL TABLE temp.t USING csv(filename='{other}')"),
+        format!("VACUUM INTO '{other}.copy'"),
+    ];
+    for (outcome, sql) in
+        project.calls(&flags(&locked), &queries(&statements)).iter().zip(&statements)
+    {
+        let found_nothing = outcome.data["rows"].as_array().is_some_and(Vec::is_empty);
+        assert!(outcome.failed || found_nothing, "{sql}: {}", outcome.data);
+    }
+
+    let sql = "SELECT group_concat(name, ' ' ORDER BY name) FROM pragma_module_list
+               WHERE name NOT LIKE 'pragma_%'";
+    let modules = project.call(&flags(&locked), "query", &json!({ "sql": sql }));
+    let known = "dbstat fts3 fts3tokenize fts4 fts4aux fts5 fts5vocab rtree rtree_i32";
+    assert_eq!(modules.data["rows"], json!([[known]]));
+}
+
+#[cfg(feature = "duckdb")]
+mod duckdb_files {
+    use super::*;
+
+    const BOUND: [&str; 2] = ["--dsn-env", "PLENUM_FLAGS_DUCKDB"];
+    const LOCKED: [&str; 3] = ["--dsn-env", "PLENUM_FLAGS_DUCKDB", "--locked"];
+
+    fn project(tag: &str) -> Project {
+        let project = Project::new(tag);
+        for (name, table) in [("app", "users"), ("other", "secrets")] {
+            duckdb::Connection::open(project.path(&format!("{name}.duckdb")))
+                .and_then(|db| {
+                    db.execute_batch(&format!(
+                        "CREATE TABLE {table} (id INTEGER PRIMARY KEY); INSERT INTO {table} VALUES (7);"
+                    ))
+                })
+                .expect("seed duckdb");
+        }
+        std::fs::write(project.path("notes.csv"), "a,b\n1,2\n").expect("write csv");
+        project
+    }
+
+    #[test]
+    fn only_a_locked_server_keeps_sql_inside_the_database() {
+        let project = project("duckdb-files");
+        let (csv, other) = (project.path("notes.csv"), project.path("other.duckdb"));
+        let statements = [
+            format!("SELECT * FROM '{csv}'"),
+            format!("SELECT * FROM read_csv('{csv}')"),
+            format!("SELECT * FROM read_text('{csv}')"),
+            format!("SELECT * FROM read_blob('{other}')"),
+            format!("SELECT * FROM glob('{csv}')"),
+            format!("SELECT * FROM '{other}'"),
+            format!("SELECT * FROM read_duckdb('{other}', table_name = 'secrets')"),
+        ];
+        for outcome in project.calls(&BOUND, &queries(&statements)) {
+            assert_eq!(outcome.data["rows"].as_array().map(Vec::len), Some(1), "{}", outcome.data);
+        }
+        let mut refused = statements.to_vec();
+        refused.push("SELECT * FROM 'http://127.0.0.1:1/notes.csv'".to_string());
+        for (outcome, sql) in project.calls(&LOCKED, &queries(&refused)).iter().zip(&refused) {
+            assert!(outcome.failed, "{sql}: {}", outcome.data);
+            outcome.assert_error("QUERY_FAILED", "disabled");
+        }
+        let attach = [format!("ATTACH '{other}' AS o")];
+        for flags in [&BOUND[..], &LOCKED[..]] {
+            project.calls(flags, &queries(&attach))[0].assert_error("CAPABILITY_VIOLATION", "");
+        }
+    }
+
+    #[test]
+    fn sql_cannot_undo_the_lock() {
+        let project = project("duckdb-settings");
+        let settings = json!({ "sql": "SELECT current_setting('enable_external_access'), \
+            current_setting('autoload_known_extensions'), \
+            current_setting('autoinstall_known_extensions'), \
+            current_setting('lock_configuration')" });
+        let locked = project.call(&LOCKED, "query", &settings);
+        assert_eq!(locked.data["rows"], json!([[false, false, false, true]]), "{}", locked.data);
+        let open = project.call(&BOUND, "query", &settings);
+        assert_eq!(open.data["rows"], json!([[true, true, true, false]]), "{}", open.data);
+    }
+
+    #[test]
+    fn a_locked_database_still_answers() {
+        let project = project("duckdb-works");
+        let slow =
+            "SELECT count(*) FROM range(10000000) a, range(10000000) b WHERE a.range = -b.range";
+        let outcomes = project.calls(
+            &LOCKED,
+            &[
+                ("query", json!({ "sql": "SELECT id FROM users" })),
+                ("introspect", json!({ "list_tables": true })),
+                ("introspect", json!({ "table": "users" })),
+                ("connect", json!({})),
+                ("query", json!({ "sql": slow, "timeout_ms": 50 })),
+            ],
+        );
+        assert_eq!(outcomes[0].data["rows"], json!([[7]]));
+        assert_eq!(outcomes[1].data["tables"], json!(["users"]));
+        assert!(!outcomes[2].failed && !outcomes[3].failed);
+        outcomes[4].assert_error("QUERY_TIMEOUT", "");
+
+        let memory = ["--dsn-env", "PLENUM_FLAGS_MEMORY", "--locked"];
+        let sql =
+            ["SELECT 1".to_string(), format!("SELECT * FROM '{}'", project.path("notes.csv"))];
+        let outcomes = project.calls(&memory, &queries(&sql));
+        assert_eq!(outcomes[0].data["rows"], json!([[1]]));
+        outcomes[1].assert_error("QUERY_FAILED", "disabled");
+    }
 }

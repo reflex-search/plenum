@@ -21,7 +21,7 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 - **MySQL:** a user with only `SELECT` (and `SHOW VIEW`). In particular, no `FILE`.
 - **SQLite and DuckDB:** file permissions that deny writing.
 
-Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can.
+Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can, and URLs with the extensions it downloads by itself, except in an MCP server started with `--locked`.
 
 ## What `--locked` does not stop
 
@@ -31,8 +31,8 @@ Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MyS
 - **SQL reaches whatever the database user can.**
   - **PostgreSQL:** the other schemas of the database, foreign tables, and server files if the user has that right.
   - **MySQL:** every database on the server that the user may read, as `other_db.table`, or with `schema` in `introspect`.
-  - **SQLite:** only the bound file. `ATTACH` is refused.
-  - **DuckDB:** any file that the Plenum process can read, such as `SELECT * FROM 'other.csv'`, including other databases and Plenum's own config. DuckDB also downloads extensions by itself, and with them reads URLs. The lock is weak here: restrict the files and the network of the process.
+  - **SQLite:** only the bound file. `ATTACH` is refused, and no function or virtual table it is built with opens another file.
+  - **DuckDB:** only the bound database. A locked server opens it with external access and extension loading disabled, and with its configuration locked, so SQL cannot read other files, databases or URLs. What needs any of these fails too: views that read a file, and the JSON, Parquet and time zone functions, which DuckDB loads as extensions.
 
 ## How the check works
 

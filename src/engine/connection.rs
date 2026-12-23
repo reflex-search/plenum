@@ -115,11 +115,16 @@ pub struct ConnectionConfig {
     /// TLS/SSL configuration (postgres and mysql only; ignored by sqlite)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsConfig>,
+
+    /// Keep SQL from opening any other file, database or URL (duckdb only). A locked MCP server
+    /// sets it; a config file or a call cannot.
+    #[serde(skip)]
+    pub isolated: bool,
 }
 
 impl std::fmt::Debug for ConnectionConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { engine, host, port, user, password, database, file, tls } = self;
+        let Self { engine, host, port, user, password, database, file, tls, isolated } = self;
         f.debug_struct("ConnectionConfig")
             .field("engine", engine)
             .field("host", host)
@@ -129,6 +134,7 @@ impl std::fmt::Debug for ConnectionConfig {
             .field("database", database)
             .field("file", file)
             .field("tls", tls)
+            .field("isolated", isolated)
             .finish()
     }
 }
@@ -152,6 +158,7 @@ impl ConnectionConfig {
             database: Some(database),
             file: None,
             tls: None,
+            isolated: false,
         }
     }
 
@@ -173,6 +180,7 @@ impl ConnectionConfig {
             database: Some(database),
             file: None,
             tls: None,
+            isolated: false,
         }
     }
 
@@ -188,6 +196,7 @@ impl ConnectionConfig {
             database: None,
             file: Some(file),
             tls: None,
+            isolated: false,
         }
     }
 
@@ -203,6 +212,7 @@ impl ConnectionConfig {
             database: None,
             file: Some(file),
             tls: None,
+            isolated: false,
         }
     }
 }

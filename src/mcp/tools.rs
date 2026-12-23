@@ -220,7 +220,6 @@ struct ToolCall {
 #[derive(Default)]
 pub struct Server {
     binding: Binding,
-    locked: bool,
     ceilings: Ceilings,
 }
 
@@ -232,17 +231,8 @@ impl Server {
     pub fn new(flags: ServerFlags) -> Result<Self> {
         let ServerFlags { project_path, name, dsn_env, locked, ceilings } = flags;
         let binding = Binding::new(project_path, name, dsn_env)?;
-        let bound = matches!(
-            binding,
-            Binding::DsnEnv(_) | Binding::Project { path: Some(_), name: Some(_) }
-        );
-        if locked && !bound {
-            return Err(PlenumError::invalid_input(
-                "'--locked' needs the one connection to lock to: give '--project-path' with \
-                 '--name', or '--dsn-env'",
-            ));
-        }
-        Ok(Self { binding, locked, ceilings })
+        let binding = if locked { binding.lock()? } else { binding };
+        Ok(Self { binding, ceilings })
     }
 
     pub(super) fn list_tools(&self) -> Result<Vec<Value>> {
@@ -259,15 +249,15 @@ impl Server {
         }
         Ok(json!({
             "name": tool.name(),
-            "description": tool.description(self.locked),
+            "description": tool.description(self.binding.is_locked()),
             "inputSchema": schema,
-            "annotations": { "readOnlyHint": tool != Tool::Connect || self.locked }
+            "annotations": { "readOnlyHint": tool != Tool::Connect || self.binding.is_locked() }
         }))
     }
 
     /// Whether this server lets a call use an argument that the tool has.
     fn takes(&self, tool: Tool, argument: &str) -> bool {
-        !self.locked
+        !self.binding.is_locked()
             || tool.arguments_when_locked().contains(&argument)
             || argument == "target_database"
                 && self.binding.leaves_database_open().is_ok_and(|open| open)
