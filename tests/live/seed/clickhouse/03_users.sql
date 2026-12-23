@@ -33,6 +33,12 @@ CREATE SETTINGS PROFILE plenum_partial SETTINGS
 CREATE SETTINGS PROFILE plenum_partial_fixed SETTINGS
     distinct_overflow_mode = 'break', max_rows_in_distinct = 2, readonly = 1;
 CREATE SETTINGS PROFILE plenum_first_rows SETTINGS limit = 1, offset = 1;
+CREATE SETTINGS PROFILE plenum_limit_fixed SETTINGS limit = 5, readonly = 1;
+CREATE SETTINGS PROFILE plenum_offset_fixed SETTINGS offset = 1, readonly = 1;
+CREATE SETTINGS PROFILE plenum_cached SETTINGS use_query_cache = 1;
+CREATE USER plenum_limit_fixed IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_limit_fixed;
+CREATE USER plenum_offset_fixed IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_offset_fixed;
+CREATE USER plenum_cached IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_cached;
 CREATE USER plenum_partial IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_partial;
 CREATE USER plenum_partial_fixed IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_partial_fixed;
 CREATE USER plenum_first_rows IDENTIFIED BY 'plenum_pw' SETTINGS PROFILE plenum_first_rows;

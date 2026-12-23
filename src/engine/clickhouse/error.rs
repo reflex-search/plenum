@@ -68,11 +68,25 @@ pub(super) fn query_error(e: &Error) -> PlenumError {
     failed_query(&describe(e))
 }
 
+/// The placeholder whose value the server could not read.
+///
+/// Such an error ends with the placeholder's name, or has a number of its own. Where a statement
+/// only quotes the same words, the server adds what it was doing or a closing quote.
+fn refused_parameter(message: &str) -> Option<&str> {
+    let (text, _) = message.rsplit_once(" (version ")?.0.rsplit_once(". (")?;
+    let text = if is_error(message, "457", "BAD_QUERY_PARAMETER") {
+        text.rsplit_once(" because it isn't parsed completely")?.0
+    } else {
+        text
+    };
+    let (_, name) = text.strip_suffix('\'')?.rsplit_once(" for query parameter '")?;
+    (!name.contains(['\'', '`'])).then_some(name)
+}
+
 /// `QUERY_TIMEOUT` when the server's own limit ended the query, `INVALID_INPUT` when it could not
 /// read a parameter, otherwise `QUERY_FAILED`. The server repeats a refused value, Plenum does not.
 pub(super) fn failed_query(message: &str) -> PlenumError {
-    if let Some((_, rest)) = message.split_once("for query parameter '") {
-        let name = rest.split('\'').next().unwrap_or_default();
+    if let Some(name) = refused_parameter(message) {
         return PlenumError::invalid_input(format!(
             "The server cannot read the value for {{{name}}} as the placeholder's type"
         ));

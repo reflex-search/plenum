@@ -315,6 +315,28 @@ fn a_function_that_reads_a_structure_or_sql_from_text_is_rejected() {
 }
 
 #[test]
+fn a_refusal_names_the_function_and_none_of_its_arguments() {
+    let message = |sql: &str| {
+        let error = ReadOnlySql::check(sql, ClickHouse).unwrap_err().to_string();
+        error.split_once("Please").unwrap().0.to_string()
+    };
+    for (sql, name) in [
+        ("SELECT abs(1), sleep(2)", "'sleep'"),
+        ("SELECT * APPLY(File) FROM t", "'File'"),
+        ("SELECT `my fn`('s3cret')", "'`my fn`'"),
+        ("SELECT arrayReduce('s3cret(1)', [1])", "'arrayReduce'"),
+    ] {
+        let message = message(sql);
+        assert!(message.contains(&format!("function {name}")), "{message}");
+        assert!(!message.contains("s3cret"), "{message}");
+    }
+    for sql in ["INSERT INTO t (a) VALUES (1)", "SELECT f(1) FORMAT CSV", "SELECT 's3cret'(1)"] {
+        assert!(!message(sql).contains("function '"), "{sql}");
+        assert!(!message(sql).contains("s3cret"), "{sql}");
+    }
+}
+
+#[test]
 fn a_function_named_after_apply_is_called() {
     assert_rejected(
         ClickHouse,

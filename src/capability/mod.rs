@@ -101,7 +101,13 @@ impl ReadOnlySql {
                 ));
             }
             if !(rules.is_read_only)(&statement) {
-                return Err(refuse(""));
+                let name = (engine == DatabaseType::ClickHouse).then_some(&statement);
+                let name = name.and_then(|statement| clickhouse::refused_function(statement));
+                return Err(refuse(&name.map_or_else(String::new, |name| {
+                    format!(
+                        " (the function '{name}' is not allowed, or not with this first argument)"
+                    )
+                })));
             }
             explained_from =
                 (rules.explained)(&statement).and_then(|inner| inner.first()).map(|t| t.start);

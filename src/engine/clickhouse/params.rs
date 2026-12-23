@@ -3,7 +3,7 @@
 //! The server parses each value as the placeholder's type. It wraps numbers and dates that are out
 //! of range, turns February 31 into March 2 and cuts digits that do not fit, all without an error,
 //! so those are refused here. A type whose values are not checked is refused too: `JSON` and
-//! `Dynamic` even guess dates. Such a value can be bound as `String` and converted in the SQL.
+//! `Dynamic` even guess dates.
 //!
 //! shortcut: a time that daylight saving skips is moved by the server; that needs its time zones.
 
@@ -31,7 +31,7 @@ impl Floats {
         (!is_empty).then(|| vec![array("single", &self.single), array("double", &self.double)])
     }
 
-    /// The server's quick reader misses the nearest float for about one number in a hundred. How it
+    /// The server's quick reader misses the nearest float for a few numbers in any spelling. How it
     /// rounds depends on its processor, so only its own answer, `row`, tells.
     pub(super) fn check(&self, row: &[Value]) -> Result<()> {
         let numbers = |index: usize| {
@@ -47,7 +47,7 @@ impl Floats {
         }
         Err(PlenumError::invalid_input(
             "A Float32 or Float64 parameter cannot be bound: this server would read it as another \
-             number. Bind it as String and convert it in the statement with toFloat64()",
+             number. Bind it as String and read it in the statement with JSONExtractFloat()",
         ))
     }
 }
@@ -58,6 +58,12 @@ pub(super) fn bind(
     values: &[Value],
     floats: &mut Floats,
 ) -> Result<Vec<(String, String)>> {
+    let same_name = |a: &Placeholder| placeholders.iter().filter(|b| a.name == b.name).count();
+    if let Some(Placeholder { name, .. }) = placeholders.iter().find(|p| same_name(p) > 1) {
+        return Err(PlenumError::invalid_input(format!(
+            "The placeholder {{{name}}} has more than one type. Use another name for each type"
+        )));
+    }
     if values.len() != placeholders.len() {
         return Err(PlenumError::invalid_input(format!(
             "The statement expects {} parameters, got {}",
@@ -71,8 +77,7 @@ pub(super) fn bind(
             || {
                 PlenumError::invalid_input(format!(
                 "Parameter {position} cannot be bound: the value does not fit the expected type \
-                 of {{{name}:{data_type}}}, or this type cannot be bound (use String and convert \
-                 it in the statement)"
+                 of {{{name}:{data_type}}}, or a parameter cannot have this type"
             ))
             },
         )
@@ -135,7 +140,7 @@ fn write_value(
             let text = write_scalar(value, head, &arguments, inside)?;
             let number = text.trim_matches('\'');
             match head {
-                _ if !number.contains(['.', 'e', 'E']) => {}
+                _ if !number.contains('.') && number.len() <= 15 => {}
                 "Float32" => floats.single.push(number.to_string()),
                 "Float64" => floats.double.push(number.to_string()),
                 _ => {}
@@ -162,6 +167,11 @@ fn write_scalar(value: &Value, head: &str, arguments: &[&str], inside: bool) -> 
     if !fits(&text, head, arguments) {
         return None;
     }
+    let text = match head {
+        "Float32" => spell_float(text.parse::<f32>().ok()?.into()),
+        "Float64" => spell_float(text.parse().ok()?),
+        _ => text,
+    };
     let is_bare = integer_limits(head).is_some() || value.is_number() && head != "String";
     Some(match (is_bare, inside) {
         (true, _) => text,
@@ -173,6 +183,7 @@ fn write_scalar(value: &Value, head: &str, arguments: &[&str], inside: bool) -> 
 /// `false` for text that the server would silently change to make it fit.
 ///
 /// A time zone can move the first and the last day out of the range, so only `'UTC'` has them.
+/// Seconds since 1970 must have ten digits, because `20240101` is meant as a date.
 fn fits(text: &str, head: &str, arguments: &[&str]) -> bool {
     let number = |index: usize, default: usize| {
         arguments.get(index).map_or(Some(default), |argument| argument.parse().ok())
@@ -200,7 +211,8 @@ fn fits(text: &str, head: &str, arguments: &[&str]) -> bool {
             if arguments.first().is_none_or(|zone| zone.starts_with('\'')) =>
         {
             let days = days("1970-01-01", "2106-02-06", "1970-01-02", "2106-02-05");
-            integer_is_between(text, "0", "4294967295") || is_moment(text, days, Some(0))
+            is_number_up_to(text, 10, "4294967295") && !text.starts_with('0')
+                || is_moment(text, days, Some(0))
         }
         "DateTime" | "DateTime64" => {
             let days = days("1900-01-01", "2299-12-31", "1900-01-02", "2299-12-30");
@@ -254,7 +266,9 @@ fn integer_is_between(text: &str, minimum: &str, maximum: &str) -> bool {
 /// Whether no digit after the point is lost. An exponent could move the point, so it is refused.
 fn fraction_fits(text: &str, scale: usize) -> bool {
     let fraction = text.split_once('.').map_or("", |(_, fraction)| fraction);
-    !text.contains(['e', 'E']) && fraction.trim_end_matches('0').len() <= scale
+    text.contains(|c: char| c.is_ascii_digit())
+        && !text.contains(['e', 'E'])
+        && fraction.trim_end_matches('0').len() <= scale
 }
 
 /// `YYYY-MM-DD` between two days, which in this form sort like text. With a scale, a time may
@@ -298,6 +312,18 @@ fn is_clock(text: &str, last_hour: &str, scale: usize) -> bool {
 
 fn is_number_up_to(text: &str, width: usize, last: &str) -> bool {
     text.len() == width && !text.starts_with('-') && integer_is_between(text, "0", last)
+}
+
+/// The server's quick reader multiplies by a power of ten and adds up what is before and after the
+/// point. Without an exponent, and with the float's own digits after the point, both steps are
+/// nearly always exact.
+fn spell_float(float: f64) -> String {
+    let plain = float.to_string();
+    if !plain.contains('.') {
+        return plain.to_lowercase();
+    }
+    let zeros = plain.len() - plain.trim_start_matches(['-', '0', '.']).len();
+    format!("{float:.precision$}", precision = zeros + 35).trim_end_matches('0').to_string()
 }
 
 /// An integer that a float would round is refused, as is a number beyond its range.

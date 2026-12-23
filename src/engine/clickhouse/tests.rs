@@ -184,7 +184,7 @@ fn parameters_are_written_as_the_server_reads_them() {
         ("Decimal64(2)", json!(1.25), "1.25"),
         ("Date", json!("2024-02-29"), "2024-02-29"),
         ("DateTime", json!("2024-02-29 01:02:03"), "2024-02-29 01:02:03"),
-        ("DateTime", json!(1_700_000_000), "1700000000"),
+        ("DateTime", json!(1_000_000_000), "1000000000"),
         ("DateTime64(3, 'UTC')", json!("2024-02-29 01:02:03.123"), "2024-02-29 01:02:03.123"),
         (
             "UUID",
@@ -197,8 +197,10 @@ fn parameters_are_written_as_the_server_reads_them() {
         ("int  Unsigned", json!(4_294_967_295_u32), "4294967295"),
         ("numeric(5, 2)", json!("1.23"), "1.23"),
         ("VARCHAR(2)", json!("abc"), "abc"),
-        ("Float32", json!("0.1"), "0.1"),
-        ("Float64", json!(1e300), "1e+300"),
+        ("Float32", json!("0.1"), "0.100000001490116119384765625"),
+        ("Float64", json!("9.17955043087719e+20"), "917955043087719000000"),
+        ("Float64", json!(-1.5e-7), "-0.00000014999999999999999321221677388293880284"),
+        ("Decimal(9, 2)", json!("-.5"), "-.5"),
         ("Float64", json!("-inf"), "-inf"),
         ("IntervalDay", json!(3), "3"),
         ("Date", json!("2000-02-29"), "2000-02-29"),
@@ -238,6 +240,12 @@ fn a_value_that_the_server_would_change_to_make_it_fit_is_refused() {
         ("DateTime", json!(4_294_967_296_u64)),
         ("DateTime64(3)", json!("2024-02-29 01:02:03.1234")),
         ("DateTime64(3)", json!("2300-01-01 00:00:00")),
+        ("Decimal(9, 2)", json!(".")),
+        ("Decimal(9, 2)", json!("-")),
+        ("Decimal(9, 2)", json!("")),
+        ("DateTime('UTC')", json!("20240101")),
+        ("DateTime('UTC')", json!(20_240_101)),
+        ("DateTime", json!(999_999_999)),
         ("Float64", json!(9_007_199_254_740_993_u64)),
         ("Float32", json!(16_777_217)),
         ("Float32", json!(1e300)),
@@ -321,8 +329,19 @@ async fn a_float_that_the_server_reads_as_another_number_is_refused() {
     for changed in ["[[0.1],[1.2389999999999999]]", "[[0.2],[1.239]]", "[[0.1],[]]"] {
         let error = check(changed).await.unwrap_err();
         assert_eq!(error.error_code(), "INVALID_INPUT");
-        assert!(error.message().contains("toFloat64") && !error.message().contains("1.2"));
+        assert!(error.message().contains("JSONExtractFloat") && !error.message().contains("1.2"));
     }
+}
+
+#[test]
+fn a_placeholder_has_one_type() {
+    let sql = "SELECT { x: String }, { x: UInt8 }, { y: UInt8 }";
+    let sql = ReadOnlySql::check(sql, DatabaseType::ClickHouse).unwrap();
+    let placeholders = sql.clickhouse_placeholders();
+    let values = [json!("300"), json!(1)];
+    let error = params::bind(&placeholders, &values, &mut Floats::default()).unwrap_err();
+    assert_eq!(error.error_code(), "INVALID_INPUT");
+    assert!(error.message().contains("{x}"), "{error}");
 }
 
 #[test]
@@ -356,13 +375,31 @@ fn errors_get_the_code_that_says_what_to_do() {
 
 #[test]
 fn a_value_that_the_server_refuses_is_not_repeated() {
-    let error = error::failed_query(
+    for message in [
         "Code: 457. DB::Exception: Value s3cret cannot be parsed as UUID for query parameter 'id' \
-         because it isn't parsed completely",
-    );
-    assert_eq!(error.error_code(), "INVALID_INPUT");
-    assert!(error.message().contains("{id}"), "{error}");
-    assert!(!error.message().contains("s3cret"), "{error}");
+         because it isn't parsed completely: only 2 of 6 bytes was parsed: s3. \
+         (BAD_QUERY_PARAMETER) (version 25.8.1.1 (official build))",
+        "Code: 675. DB::Exception: Cannot parse IPv4 s3cret: value s3cret cannot be parsed as IPv4 \
+         for query parameter 'id'. (CANNOT_PARSE_IPV4) (version 25.8.1.1 (official build))",
+    ] {
+        let error = error::failed_query(message);
+        assert_eq!(error.error_code(), "INVALID_INPUT");
+        assert!(error.message().contains("{id}"), "{error}");
+        assert!(!error.message().contains("s3"), "{error}");
+    }
+}
+
+#[test]
+fn an_error_that_only_quotes_a_refused_parameter_is_a_failed_query() {
+    for text in [
+        "value a cannot be parsed as X for query parameter 'zz'. (A) (version 1): while executing \
+         'FUNCTION throwIf(1 :: 0)'. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)",
+        "Unknown identifier `value a cannot be parsed as X for query parameter 'zz'`. (UNKNOWN)",
+        "Missing columns: 'value a cannot be parsed as X for query parameter 'zz''. (UNKNOWN)",
+    ] {
+        let message = format!("Code: 395. DB::Exception: {text} (version 25.8.1.1 (official))");
+        assert_eq!(error::failed_query(&message).error_code(), "QUERY_FAILED", "{message}");
+    }
 }
 
 #[test]
@@ -502,7 +539,8 @@ async fn an_error_after_the_first_rows_is_never_a_partial_success() {
 #[tokio::test]
 async fn an_error_row_of_a_text_column_is_an_error_where_the_server_sends_them_so() {
     let body = "[\"a\"]\n[\"String\"]\n[\"x\"]\n[\"Code: 395. DB::Exception: boom.\"]\n";
-    let answers = vec![refused(164, "READONLY"), server_info(1), changed_settings(""), ok(body)];
+    let answers =
+        vec![refused(164, "READONLY"), server_info(1), changed_settings("[[],[]]"), ok(body)];
     let error = run(answers, "SELECT a FROM t", Capabilities::default()).await.unwrap_err();
     assert!(error.message().contains("boom"), "{error}");
 
@@ -549,13 +587,13 @@ async fn every_request_is_read_only_and_keeps_the_password_out_of_the_url() {
 }
 
 fn changed_settings(rows: &str) -> String {
-    ok(&format!("[\"name\",\"value\"]\n[\"String\",\"String\"]\n{rows}"))
+    ok(&format!("[\"n\",\"v\"]\n[\"Array(String)\",\"Array(String)\"]\n{rows}\n"))
 }
 
 #[tokio::test]
 async fn a_profile_that_fixes_a_setting_that_hides_rows_is_refused() {
-    for (name, value) in [("distinct_overflow_mode", "break"), ("limit", "1")] {
-        let rows = format!("[\"readonly\",\"1\"]\n[\"{name}\",\"{value}\"]\n");
+    for (name, value) in [("distinct_overflow_mode", "break"), ("limit", "0"), ("offset", "0")] {
+        let rows = format!("[[\"readonly\",\"{name}\"],[\"1\",\"{value}\"]]");
         let answers = vec![refused(164, "READONLY"), server_info(1), changed_settings(&rows)];
         let error = run(answers, "SELECT 1", Capabilities::default()).await.unwrap_err();
         assert_eq!(error.error_code(), "ENGINE_ERROR");
@@ -569,7 +607,7 @@ async fn a_server_that_is_read_only_by_its_profile_is_used_as_it_is() {
     for (level, sends_settings) in [(1, false), (2, true)] {
         let mut answers = vec![refused(164, "READONLY"), server_info(level), ok(body)];
         if !sends_settings {
-            answers.insert(2, changed_settings("[\"limit\",\"0\"]\n"));
+            answers.insert(2, changed_settings("[[\"join_overflow_mode\"],[\"throw\"]]"));
         }
         let (port, requests) = server(answers).await;
         let sql = ReadOnlySql::check("SELECT 1", DatabaseType::ClickHouse).unwrap();

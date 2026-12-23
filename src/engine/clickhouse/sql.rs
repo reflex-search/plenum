@@ -54,8 +54,9 @@ pub(super) const COLUMNS: &str = "
 
 pub(super) const READ_FLOATS: &str = "SELECT {single:Array(Float32)}, {double:Array(Float64)}";
 
-/// The settings that the user's profile or this request changes.
-pub(super) const CHANGED_SETTINGS: &str = "SELECT name, value FROM system.settings WHERE changed";
+/// The settings that the user's profile changes. One row, because the profile may set `limit`.
+pub(super) const CHANGED_SETTINGS: &str =
+    "SELECT groupArray(name), groupArray(value) FROM system.settings WHERE changed";
 
 /// What the user holds itself, with the roles it was given.
 pub(super) const GRANTS: &str = "SHOW GRANTS";

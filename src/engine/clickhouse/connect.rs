@@ -40,6 +40,7 @@ const REQUIRED: &[(&str, &str)] = &[
     ("timeout_overflow_mode", "throw"),
     ("timeout_overflow_mode_leaf", "throw"),
     ("transfer_overflow_mode", "throw"),
+    ("use_query_cache", "0"),
 ];
 
 /// How a query ends and how its answer is written.
@@ -49,7 +50,6 @@ const SETTINGS: &[(&str, &str)] = &[
     ("output_format_decimal_trailing_zeros", "1"),
     ("output_format_json_quote_64bit_integers", "0"),
     ("output_format_json_validate_utf8", "0"),
-    ("precise_float_parsing", "1"),
 ];
 
 /// A client whose requests the server runs in read-only mode.
@@ -123,26 +123,38 @@ async fn server_info(client: &Client) -> std::result::Result<(u64, [String; 3]),
             let info = [version.clone(), database.clone(), user.clone()];
             Ok((level.as_u64().unwrap_or(0), info))
         }
-        _ => Err(Error::BadResponse("unexpected server information".to_string())),
+        _ => Err(Error::BadResponse(
+            "the server did not answer with one row about itself; does the \
+             user's profile set 'offset'?"
+                .to_string(),
+        )),
     }
 }
 
-/// For a profile whose settings cannot be changed.
+/// For a profile whose settings cannot be changed. The server shows `limit` and `offset` as changed
+/// but always as 0, so neither may be set at all.
 async fn require_settings(client: &Client) -> Result<()> {
     let failed = |e: Error| connection_error(&e);
     let mut rows =
         Rows::open(client.query_raw(sql::CHANGED_SETTINGS), true).await.map_err(failed)?;
-    while let Some(row) = rows.next().await.map_err(failed)? {
-        let [Value::String(name), Value::String(value)] = row.as_slice() else { continue };
-        if REQUIRED.iter().any(|(required, wanted)| required == name && wanted != value) {
-            return Err(PlenumError::engine_error(
-                "clickhouse",
-                format!(
-                    "The user's profile sets '{name}' and forbids changing it, so a result could \
-                     be incomplete without an error. Remove that setting from the profile"
-                ),
-            ));
-        }
+    let row = rows.next().await.map_err(failed)?;
+    let Some([Value::Array(names), Value::Array(values)]) = row.as_deref() else {
+        return Err(PlenumError::engine_error("clickhouse", "Failed to read the user's settings"));
+    };
+    let hides_rows = |(name, value): &(&Value, &Value)| {
+        *name == "limit"
+            || *name == "offset"
+            || REQUIRED.iter().any(|(required, wanted)| name == required && value != wanted)
+    };
+    if let Some((name, _)) = names.iter().zip(values).find(hides_rows) {
+        let name = name.as_str().unwrap_or_default();
+        return Err(PlenumError::engine_error(
+            "clickhouse",
+            format!(
+                "The user's profile sets '{name}' and forbids changing it, so a result could be \
+                 wrong or incomplete without an error. Remove that setting from the profile"
+            ),
+        ));
     }
     Ok(())
 }

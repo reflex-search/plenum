@@ -19,7 +19,7 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 
 - **PostgreSQL:** a role with only `CONNECT`, `USAGE` and `SELECT`. Not a superuser, and not a member of `pg_write_server_files`, `pg_execute_server_program` or `pg_signal_backend`.
 - **MySQL:** a user with only `SELECT` (and `SHOW VIEW`). In particular, no `FILE`.
-- **ClickHouse:** a user with only `SELECT` on the databases it needs. The server's `readonly` mode does not stop `BACKUP`, `KILL` or `SYSTEM STOP MERGES`, so do not grant them.
+- **ClickHouse:** a user with only `SELECT` on the databases it needs. The server's `readonly` mode does not stop `BACKUP`, `KILL` or `SYSTEM STOP MERGES`, so do not grant them. If its settings profile has `readonly = 1`, Plenum cannot set a time limit on the server: a query that timed out can keep running there, so set `max_execution_time` in the profile. Rows that the profile filters out, with `additional_table_filters` or `additional_result_filter`, are missing without a notice.
 - **SQLite and DuckDB:** file permissions that deny writing.
 
 `plenum connect --test`, and the MCP `connect` tool without `save`, check this and report it as `write_access`. Aim for `"can_write": false`. It is a report, not a gate: Plenum refuses nothing because of it. It reads catalogs only and covers the connected database plus the rights that reach the whole server.

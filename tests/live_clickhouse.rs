@@ -293,10 +293,6 @@ fn clickhouse_parameters_arrive_unchanged() {
         let sql = format!("SELECT toUInt8({{p:{data_type}}} = {literal})");
         assert_eq!(rows(&sql, &["--param", param]), json!([[1]]), "{data_type} {param}");
     }
-    assert_eq!(
-        rows("SELECT toFloat64({ p: String })", &["--param", "\"1.239\""]),
-        json!([[1.239]])
-    );
     let map = rows("SELECT {p:Map(String, UInt8)}['k']", &["--param", "{\"k\": 7}"]);
     assert_eq!(map, json!([[7]]));
     assert_eq!(rows("SELECT {p:Nullable(Int8)} IS NULL", &["--param", "null"]), json!([[1]]));
@@ -310,6 +306,10 @@ async fn clickhouse_no_parameter_silently_changes_its_value() {
         "-129",
         "300",
         "1.10",
+        ".",
+        "-",
+        "20240101",
+        "20240101000000",
         "1.239",
         "-0.707",
         "3.14159265358979",
@@ -359,7 +359,7 @@ async fn clickhouse_no_parameter_silently_changes_its_value() {
                 let Ok(answer) = answer else { continue };
                 accepted.push(family.to_string());
                 let arrived = answer.rows[0][0].as_str().unwrap().to_string();
-                let is_epoch = value.parse::<u32>().is_ok() && arrived.contains(':');
+                let is_epoch = value.len() == 10 && arrived.contains(':');
                 let digits = value.trim_end_matches('0');
                 if !is_epoch && !arrived.starts_with(digits) {
                     changed.push(format!("{data_type}: {value} arrived as {arrived}"));
@@ -370,6 +370,45 @@ async fn clickhouse_no_parameter_silently_changes_its_value() {
     assert!(changed.is_empty(), "{}", changed.join("\n"));
     accepted.dedup();
     assert!(accepted.len() > 60, "{accepted:?}");
+}
+
+/// Those the server cannot read in any spelling are refused, and the way around that the refusal
+/// names must then give the exact number to every user.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn clickhouse_floats_arrive_exactly_or_not_at_all() {
+    let sql = "SELECT { p: Array(Float64) }";
+    let mut numbers = vec![2.629_497, 1.239, 9.179_550_430_877_19e20, 4.5e-7, -1.7e200];
+    let mut bits = 0x9E37_79B9_7F4A_7C15_u64;
+    for _ in 0..5 {
+        let mut some = Vec::new();
+        for _ in 0..200 {
+            bits = bits.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963);
+            // An exponent of 10 from -60 to 60, where nearly all numbers can be spelled.
+            let float = f64::from_bits((bits >> 12) | (0x3FF_u64 << 52));
+            some.push(float * 10_f64.powi(i32::try_from(bits % 121).unwrap() - 60));
+        }
+        numbers.extend(some);
+    }
+    let mut refused = 0;
+    for number in numbers {
+        let answer = query_with(&require_dsn(DSN), sql, &["--param", &format!("[{number:e}]")]);
+        if answer["ok"] == true {
+            assert_eq!(answer["data"]["rows"][0][0][0].as_f64(), Some(number), "{number:e}");
+        } else {
+            assert_error(&answer, "INVALID_INPUT", "JSONExtractFloat");
+            refused += 1;
+        }
+    }
+    assert!(refused < 30, "{refused} of 1005 numbers refused");
+    let sql = "SELECT JSONExtractFloat({ p: String })";
+    for number in ["5e-324", "1.7976931348623157e308", "2.629497", "1.239", "1e-310"] {
+        for login in ["plenum:plenum_pw", "plenum_ro1:plenum_pw"] {
+            let answer = query_with(&dsn_as(login), sql, &["--param", &format!("\"{number}\"")]);
+            let read = answer["data"]["rows"][0][0].as_f64();
+            assert_eq!(read, number.parse().ok(), "{number}: {answer}");
+        }
+    }
 }
 
 #[test]
@@ -491,6 +530,10 @@ fn clickhouse_a_profile_cannot_make_a_result_incomplete() {
     assert_error(&run("plenum_partial", sql), "QUERY_FAILED", "Limit for DISTINCT");
     let fixed = run("plenum_partial_fixed", sql);
     assert_error(&fixed, "ENGINE_ERROR", "'distinct_overflow_mode'");
+    let sql = "SELECT number FROM numbers(7)";
+    assert_error(&run("plenum_limit_fixed", sql), "ENGINE_ERROR", "'limit'");
+    assert_error(&run("plenum_offset_fixed", sql), "CONNECTION_FAILED", "'offset'");
+    assert_eq!(run("plenum_cached", sql)["data"]["rows"].as_array().unwrap().len(), 7);
     let all = run("plenum_first_rows", "SELECT number FROM numbers(3)");
     assert_eq!(all["data"]["rows"], json!([[0], [1], [2]]), "{all}");
 }
@@ -502,6 +545,7 @@ fn clickhouse_the_text_of_an_error_does_not_choose_its_code() {
         "SELECT throwIf(1, 'Code: 159. zzz')",
         "SELECT throwIf(1, 'Code: 159. (TIMEOUT_EXCEEDED) (version 25.8)')",
         "SELECT number, throwIf(number = 2000000, 'Code: 159. zzz') FROM numbers(4000000)",
+        "SELECT throwIf(1, 'value a cannot be parsed as X for query parameter ''zz''.')",
     ] {
         for login in ["plenum:plenum_pw", "plenum_ro1:plenum_pw"] {
             let envelope = query_with(&dsn_as(login), sql, &[]);

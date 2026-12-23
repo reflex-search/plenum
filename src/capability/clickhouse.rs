@@ -113,6 +113,16 @@ pub struct Placeholder {
 }
 
 pub fn is_read_only(statement: &[Token]) -> bool {
+    reads_only(statement) && unreviewed_call(statement).is_none()
+}
+
+/// The name of the first function that alone makes the statement unacceptable, as it is written.
+pub fn refused_function<'a>(statement: &[Token<'a>]) -> Option<&'a str> {
+    let call = unreviewed_call(statement).filter(|_| reads_only(statement))?;
+    call.is_name().then_some(call.text)
+}
+
+fn reads_only(statement: &[Token]) -> bool {
     let reads = explained(statement).map_or_else(
         || is_select(statement) || is_show(statement) || is_description(statement),
         is_select,
@@ -120,7 +130,6 @@ pub fn is_read_only(statement: &[Token]) -> bool {
     reads
         && !statement.iter().any(|token| token.is_one_of(WRITE_WORDS))
         && !has_output_or_settings_clause(statement)
-        && calls_only_reviewed_functions(statement)
 }
 
 /// The statement after `EXPLAIN`, its kind and its settings.
@@ -166,19 +175,20 @@ fn has_output_or_settings_clause(statement: &[Token]) -> bool {
 }
 
 /// Every name before a parenthesis or after `APPLY` must be in a list, wherever it stands: no
-/// guess is needed about where a table, a function or an alias is expected.
-fn calls_only_reviewed_functions(statement: &[Token]) -> bool {
-    statement.iter().enumerate().all(|(index, token)| {
+/// guess is needed about where a table, a function or an alias is expected. This is the first
+/// that is not.
+fn unreviewed_call<'t, 'a>(statement: &'t [Token<'a>]) -> Option<&'t Token<'a>> {
+    statement.iter().enumerate().find_map(|(index, token)| {
         let rest = statement.get(index + 1..).unwrap_or_default();
         if token.is_word("APPLY") && !rest.is_empty() && !applies_a_reviewed_function(rest) {
-            return false;
+            return rest.iter().find(|token| !token.is_symbol("("));
         }
-        let [open, arguments @ ..] = rest else { return true };
+        let [open, arguments @ ..] = rest else { return None };
         if !open.is_symbol("(") {
-            return true;
+            return None;
         }
         let name = token.folded();
-        match token.kind {
+        let is_reviewed = match token.kind {
             Kind::Word if lists(KEYWORDS, &name) || lists(TYPES, &name) => true,
             Kind::Word | Kind::QuotedName => {
                 is_function(&name)
@@ -187,7 +197,8 @@ fn calls_only_reviewed_functions(statement: &[Token]) -> bool {
             }
             Kind::Text => false,
             _ => !token.is_symbol("}"),
-        }
+        };
+        (!is_reviewed).then_some(token)
     })
 }
 
@@ -246,7 +257,8 @@ fn takes_a_reviewed_text(name: &str, arguments: &[Token]) -> bool {
             || lists(TAKE_AN_AGGREGATE, name) && is_plain(text.text.trim_matches('\'')))
 }
 
-/// The distinct placeholders, in the order in which their names first appear.
+/// The distinct placeholders, in the order in which their names first appear. A name with two types
+/// is there twice.
 pub fn placeholders(sql: &str) -> Vec<Placeholder> {
     let tokens = significant(sql);
     let mut found: Vec<Placeholder> = Vec::new();
@@ -257,12 +269,11 @@ pub fn placeholders(sql: &str) -> Vec<Placeholder> {
         }
         let close = tokens.iter().skip(index).find(|token| token.is_symbol("}"));
         let data_type = close.and_then(|close| sql.get(colon.start + 1..close.start));
-        if let Some(data_type) = data_type.filter(|_| found.iter().all(|p| p.name != name.text)) {
-            found.push(Placeholder {
-                name: name.text.to_string(),
-                data_type: data_type.trim().to_string(),
-            });
-        }
+        let placeholder = data_type.map(|data_type| Placeholder {
+            name: name.text.to_string(),
+            data_type: data_type.trim().to_string(),
+        });
+        found.extend(placeholder.filter(|placeholder| !found.contains(placeholder)));
     }
     found
 }
