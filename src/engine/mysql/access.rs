@@ -55,12 +55,35 @@ pub(super) async fn write_access(conn: &mut Conn) -> WriteAccess {
 /// Every granted role counts, also when it is not a default role: `SET ROLE` activates it.
 async fn add_write_rights(conn: &mut Conn, rights: &mut BTreeSet<Right>) -> Result<()> {
     let roles = add_grants(conn, sql::GRANTS, rights).await?;
-    if roles.is_empty() {
-        return Ok(());
+    if !roles.is_empty() {
+        add_grants(conn, &sql::grants_with_roles(&roles.join(",")), rights).await?;
+        for role in first_column(conn, sql::ADMINISTERED_ROLES).await? {
+            rights.insert(Right::Server(format!("ADMIN OPTION on role {role}")));
+        }
     }
-    add_grants(conn, &sql::grants_with_roles(&roles.join(",")), rights).await?;
-    for role in first_column(conn, sql::ADMINISTERED_ROLES).await? {
-        rights.insert(Right::Server(format!("ADMIN OPTION on role {role}")));
+    if rights.is_empty() {
+        add_unlisted_rights(conn, !roles.is_empty(), rights).await?;
+    }
+    Ok(())
+}
+
+/// The server also applies grants to other accounts that match the login: the same name with a
+/// wider host, and the anonymous user. `SHOW GRANTS` leaves them out. They work only while no role
+/// is active.
+async fn add_unlisted_rights(
+    conn: &mut Conn,
+    has_roles: bool,
+    rights: &mut BTreeSet<Right>,
+) -> Result<()> {
+    if has_roles {
+        let failed = |e| query_error("deactivate the session's roles", &e);
+        conn.query_drop(sql::DEACTIVATE_ROLES).await.map_err(failed)?;
+    }
+    let effective = first_column(conn, sql::EFFECTIVE_RIGHTS).await?;
+    rights.extend(effective.into_iter().map(Right::Object));
+    for database in first_column(conn, sql::UNEXPLAINED_DATABASES).await? {
+        let text = format!("the grant on database {database} is not in SHOW GRANTS");
+        rights.insert(Right::Unclear(text));
     }
     Ok(())
 }

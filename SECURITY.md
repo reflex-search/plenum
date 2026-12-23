@@ -23,10 +23,12 @@ It does not prevent SQL injection, restrict which data can be read, limit reques
 
 `plenum connect --test`, and the MCP `connect` tool without `save`, check this and report it as `write_access`. Aim for `"can_write": false`. It is a report, not a gate: Plenum refuses nothing because of it. It reads catalogs only and covers the connected database plus the rights that reach the whole server.
 
-- **`null` means unknown, not safe.** That is the answer when a catalog cannot be read, or when the only right found is `EXECUTE` on something that may or may not write: a PostgreSQL `SECURITY DEFINER` function, a core function granted by hand, or a MySQL routine.
+- **`null` means unknown, not safe.** That is the answer when a catalog cannot be read, or when the only right found may or may not allow writing: `EXECUTE` on a PostgreSQL `SECURITY DEFINER` function, on an extension's function that its author closed to `PUBLIC`, or on a MySQL routine.
 - **Roles count even when inactive**, because `SET ROLE` activates them.
 - **What nearly every user may do is not counted**, or the report would say "can write" for all of them: temporary tables (PostgreSQL's `TEMP`, MySQL's `CREATE TEMPORARY TABLES`), new large objects in PostgreSQL, and the user's own password and settings. None of them changes existing data.
 - **PostgreSQL before version 15 lets every role create tables in the schema `public`.** The report names it; `REVOKE CREATE ON SCHEMA public FROM PUBLIC` removes it.
+- **MySQL applies grants that it does not list for you.** A grant to an account with the same name and a wider host, or to the anonymous user, also works for your login. The report finds one that allows `INSERT` or `UPDATE` on an existing table, or that opens another database. It cannot see others, such as one that allows only `DELETE` on a table you may read anyway. Remove such accounts.
+- **MySQL views run with the rights of their author.** Reading one can run a routine that writes, and the report cannot see it.
 - **For SQLite and DuckDB** the report says whether this process can open the file for writing now. A process that owns the file or can write to its folder could still change its permissions or replace it.
 
 Reading is not restricted: functions such as PostgreSQL's `pg_read_file` and MySQL's `LOAD_FILE` are allowed and work if the user has the privilege. DuckDB can read any file that the Plenum process can, and URLs with the extensions it downloads by itself, except in an MCP server started with `--locked`.

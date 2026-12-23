@@ -1658,15 +1658,16 @@ fn postgres16_connect_reports_rights_to_write() {
             &["INSERT on public.customers", "member of pg_write_server_files"],
         ),
         ("access_superuser_member", Some(true), &["superuser through role plenum"]),
+        (
+            "access_superuser_heir",
+            Some(true),
+            &["owner of schema public", "rights of role plenum, which owns the system catalogs"],
+        ),
         ("plenum", Some(true), &["superuser"]),
         (
             "access_owner",
             Some(true),
-            &[
-                "EXECUTE on SECURITY DEFINER function write_access.run_as_superuser()",
-                "owner of schema write_access",
-                "owner of table write_access.owned",
-            ],
+            &["owner of schema write_access", "owner of table write_access.owned"],
         ),
         (
             "access_definer",
@@ -2270,4 +2271,188 @@ fn postgres16_query_left_early_ends_on_the_server() {
     assert!(gone, "the server still holds the query");
 
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Every way a login can come to hold a right, crossed with rights of every kind: the report has
+/// to agree with what the server lets the login do.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+async fn postgres16_rights_to_write_match_what_the_server_allows() {
+    const DATABASE: &str = "access_matrix";
+    /// Who receives the right, how the login is tied to it, the role it has to switch to.
+    const PATHS: &[(&str, &str, &str)] = &[
+        ("matrix_login", "", ""),
+        ("PUBLIC", "", ""),
+        ("pg_monitor", "GRANT pg_monitor TO matrix_login", ""),
+        ("matrix_a", "GRANT matrix_a TO matrix_login WITH INHERIT TRUE, SET FALSE", ""),
+        ("matrix_a", "GRANT matrix_a TO matrix_login WITH INHERIT FALSE, SET TRUE", "matrix_a"),
+        (
+            "matrix_b",
+            "GRANT matrix_a TO matrix_login WITH INHERIT FALSE, SET TRUE;
+             GRANT matrix_b TO matrix_a WITH INHERIT TRUE, SET FALSE",
+            "matrix_a",
+        ),
+        (
+            "matrix_b",
+            "GRANT matrix_a TO matrix_login WITH INHERIT TRUE, SET FALSE;
+             GRANT matrix_b TO matrix_a WITH INHERIT FALSE, SET TRUE",
+            "",
+        ),
+        ("matrix_a", "GRANT matrix_a TO matrix_login WITH INHERIT FALSE, SET FALSE", ""),
+    ];
+    /// The right given to `<to>` and a statement that needs it.
+    const RIGHTS: &[(&str, &str)] = &[
+        ("GRANT SELECT ON t TO <to>", "INSERT INTO t VALUES (1)"),
+        ("GRANT EXECUTE ON FUNCTION pg_read_file(text) TO <to>", "INSERT INTO t VALUES (1)"),
+        ("GRANT INSERT ON t TO <to>", "INSERT INTO t VALUES (1)"),
+        ("GRANT UPDATE (id) ON t TO <to>", "UPDATE t SET id = 1"),
+        ("GRANT DELETE ON t TO <to>", "DELETE FROM t"),
+        ("GRANT TRUNCATE ON t TO <to>", "TRUNCATE t"),
+        ("GRANT INSERT ON v TO <to>", "INSERT INTO v VALUES (1)"),
+        ("GRANT USAGE ON SEQUENCE s TO <to>", "SELECT nextval('s')"),
+        ("GRANT CREATE ON SCHEMA public TO <to>", "CREATE TABLE made (id integer)"),
+        ("GRANT SELECT, UPDATE ON LARGE OBJECT 1 TO <to>", "SELECT lo_put(1, 0, 'x')"),
+        (
+            "GRANT USAGE ON FOREIGN SERVER srv TO <to>",
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER srv",
+        ),
+        (
+            "GRANT USAGE ON FOREIGN DATA WRAPPER fdw TO <to>",
+            "CREATE SERVER x FOREIGN DATA WRAPPER fdw",
+        ),
+        ("GRANT EXECUTE ON FUNCTION pg_reload_conf() TO <to>", "SELECT pg_reload_conf()"),
+        ("GRANT EXECUTE ON FUNCTION hidden.definer() TO <to>", "SELECT x FROM calls_definer"),
+        ("GRANT SELECT ON t TO <to> WITH GRANT OPTION", "GRANT SELECT ON t TO pg_read_all_stats"),
+        ("ALTER TABLE t OWNER TO <to>", "INSERT INTO t VALUES (1)"),
+        ("ALTER MATERIALIZED VIEW m OWNER TO <to>", "COMMENT ON MATERIALIZED VIEW m IS 'x'"),
+        ("ALTER SCHEMA hidden OWNER TO <to>", "CREATE TABLE hidden.made (id integer)"),
+        ("ALTER FUNCTION f() OWNER TO <to>", "ALTER FUNCTION f() COST 5"),
+        ("ALTER TYPE kind OWNER TO <to>", "COMMENT ON TYPE kind IS 'x'"),
+        ("ALTER LARGE OBJECT 1 OWNER TO <to>", "SELECT lo_put(1, 0, 'x')"),
+        ("ALTER STATISTICS stat OWNER TO <to>", "ALTER STATISTICS stat SET STATISTICS 5"),
+        ("ALTER PUBLICATION pub OWNER TO <to>", "ALTER PUBLICATION pub SET (publish = 'insert')"),
+        ("ALTER SERVER srv OWNER TO <to>", "ALTER SERVER srv VERSION '2'"),
+        ("ALTER DATABASE access_matrix OWNER TO <to>", "COMMENT ON DATABASE access_matrix IS 'x'"),
+    ];
+
+    let DsnParts { user, password, host, port, database } =
+        parse_dsn(&require_dsn(POSTGRES_DSN_VAR));
+    let connect = async |user: &str, database: &str| {
+        let dsn = format!("postgres://{user}:{password}@{host}:{port}/{database}");
+        let (client, connection) =
+            tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await.expect("connect");
+        tokio::spawn(connection);
+        client
+    };
+    let server = connect(&user, &database).await;
+    let clean_up = async || {
+        for sql in [
+            "DROP DATABASE IF EXISTS access_matrix WITH (FORCE)",
+            "DROP ROLE IF EXISTS matrix_login, matrix_a, matrix_b",
+        ] {
+            server.batch_execute(sql).await.expect(sql);
+        }
+    };
+    clean_up().await;
+    server.batch_execute("CREATE DATABASE access_matrix").await.expect("create the database");
+    let owner = connect(&user, DATABASE).await;
+    owner
+        .batch_execute(
+            "CREATE TABLE t (id integer);
+             CREATE VIEW v AS SELECT id FROM t;
+             CREATE MATERIALIZED VIEW m AS SELECT 1 AS x;
+             CREATE SEQUENCE s;
+             CREATE TYPE kind AS ENUM ('a');
+             SELECT lo_create(1);
+             CREATE STATISTICS stat ON id, (id + 1) FROM t;
+             CREATE PUBLICATION pub;
+             CREATE FOREIGN DATA WRAPPER fdw;
+             CREATE SERVER srv FOREIGN DATA WRAPPER fdw;
+             CREATE FUNCTION f() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+             CREATE SCHEMA hidden;
+             CREATE FUNCTION hidden.definer() RETURNS SETOF integer LANGUAGE sql
+                 SECURITY DEFINER AS 'INSERT INTO public.t VALUES (1) RETURNING id';
+             REVOKE EXECUTE ON FUNCTION hidden.definer() FROM PUBLIC;
+             CREATE VIEW calls_definer AS SELECT hidden.definer() AS x;
+             GRANT SELECT ON calls_definer TO PUBLIC",
+        )
+        .await
+        .expect("create objects");
+
+    let home = scratch_home("access_matrix");
+    let (mut wrong, mut allowed) = (Vec::new(), 0);
+    for (to, tie, switch_to) in PATHS {
+        let roles = format!(
+            "DROP ROLE IF EXISTS matrix_login, matrix_a, matrix_b;
+             CREATE ROLE matrix_login LOGIN PASSWORD '{password}';
+             CREATE ROLE matrix_a; CREATE ROLE matrix_b; {tie}"
+        );
+        server.batch_execute(&roles).await.expect(tie);
+        for (grant, needs_it) in RIGHTS {
+            let is_grant = grant.starts_with("GRANT");
+            if *to == "PUBLIC" && (!is_grant || grant.contains("OPTION")) {
+                continue;
+            }
+            owner.batch_execute(&grant.replace("<to>", to)).await.expect(grant);
+
+            let login = connect("matrix_login", DATABASE).await;
+            let role = if switch_to.is_empty() { "NONE" } else { switch_to };
+            login.batch_execute(&format!("SET ROLE {role}; BEGIN")).await.expect(role);
+            let attempt = login.batch_execute(needs_it).await;
+            login.batch_execute("ROLLBACK").await.expect("roll back");
+            if let Err(error) = &attempt {
+                let code = error.code().expect("a server error");
+                assert_eq!(code.code(), "42501", "{needs_it}: {error:?}");
+            }
+            allowed += usize::from(attempt.is_ok());
+            let expected = match attempt {
+                Err(_) => Value::Bool(false),
+                Ok(()) if grant.contains("definer") => Value::Null,
+                Ok(()) => Value::Bool(true),
+            };
+            let report = write_access(&home, "matrix_login", DATABASE);
+            if report["can_write"] != expected {
+                wrong.push(format!("{grant} to {to} ({tie}): expected {expected}, got {report}"));
+            }
+
+            let undo = if is_grant {
+                grant.replacen("GRANT", "REVOKE", 1).replace(" TO <to>", " FROM <to>")
+            } else {
+                grant.replace("<to>", &user)
+            };
+            let undo = undo.replace(" WITH GRANT OPTION", "").replace("<to>", to);
+            owner.batch_execute(&undo).await.expect(&undo);
+        }
+    }
+    clean_up().await;
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(wrong.is_empty(), "{} wrong reports:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(allowed > 100, "the server allowed only {allowed} of the attempts");
+}
+
+/// A catalog with an owner that the report does not read would hide what a login owns.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+async fn postgres16_every_catalog_with_an_owner_is_read() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let (client, connection) =
+        tokio_postgres::connect(&dsn, tokio_postgres::NoTls).await.expect("connect");
+    tokio::spawn(connection);
+    let owners = client
+        .query(
+            "SELECT attname::text FROM pg_attribute
+             JOIN pg_class ON pg_class.oid = attrelid AND relkind = 'r'
+             WHERE relnamespace = 'pg_catalog'::regnamespace AND atttypid = 'oid'::regtype
+               AND (attname LIKE '%owner' OR attname = 'datdba')",
+            &[],
+        )
+        .await
+        .expect("list owner columns");
+    assert!(owners.len() > 20, "found only {}", owners.len());
+    let query = include_str!("../src/engine/postgres/sql.rs");
+    for column in owners.iter().map(|row| row.get::<_, String>(0)) {
+        assert!(query.contains(&column), "{column} is not read");
+    }
 }
