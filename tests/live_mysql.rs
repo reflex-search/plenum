@@ -1614,7 +1614,15 @@ fn connect_reports_rights_to_write(dsn_var: &str, tag: &str) {
             ],
         ),
         ("access_executor", None, &["EXECUTE on function plenum_test.side_effect_write"]),
-        ("plenum", Some(true), &[r"ALL PRIVILEGES on `plenum\_test`.*", "FILE on *.*"]),
+        (
+            "plenum",
+            Some(true),
+            &[
+                r"ALL PRIVILEGES on `plenum\_test`.*",
+                "ALL PRIVILEGES on plenum_other.*",
+                "FILE on *.*",
+            ],
+        ),
     ] {
         let expected = serde_json::json!({ "can_write": can_write, "reasons": reasons });
         assert_eq!(write_access(dsn_var, &home, user), expected, "{user}");
