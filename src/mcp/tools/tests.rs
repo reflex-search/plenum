@@ -102,3 +102,20 @@ fn asking_for_more_than_a_ceiling_fails_and_names_it() {
         assert!(error.message().contains(name) && error.message().contains(ceiling), "{error}");
     }
 }
+
+#[test]
+fn a_tool_says_what_it_does_and_an_argument_only_a_default_it_has() {
+    for (tool, name) in [
+        (Tool::Introspect, "describe_schema"),
+        (Tool::Query, "SQL"),
+        (Tool::Connect, "write_access"),
+    ] {
+        for locked in [false, true] {
+            assert!(tool.description(locked).contains(name), "{name}, locked: {locked}");
+        }
+    }
+
+    let schema = Tool::Introspect.schema().unwrap();
+    assert_eq!(schema["properties"]["list_tables"]["default"], false);
+    assert_eq!(schema["properties"]["engine"].get("default"), None);
+}
