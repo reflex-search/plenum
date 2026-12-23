@@ -246,7 +246,7 @@ async fn test_mysql_session_read_only_enforcement() {
 
 #[tokio::test]
 #[ignore = "Requires running MySQL instance"]
-async fn test_functional_index_parts_have_no_column_name() {
+async fn test_functional_index_parts_are_listed_as_expressions() {
     let mut setup = setup_client().await;
     setup.query_drop("DROP TABLE IF EXISTS plenum_functional_index_test").await.unwrap();
     setup
@@ -268,7 +268,13 @@ async fn test_functional_index_parts_have_no_column_name() {
     };
     let found: Vec<_> =
         indexes.iter().map(|i| (i.name.as_str(), i.unique, i.columns.join(","))).collect();
-    assert_eq!(found, [("expression", false, String::new()), ("mixed", true, "a,b".to_string())]);
+    assert_eq!(
+        found,
+        [
+            ("expression", false, "lower(`b`)".to_string()),
+            ("mixed", true, "a,lower(`b`),b".to_string())
+        ]
+    );
 }
 
 #[test]

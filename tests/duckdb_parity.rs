@@ -1174,3 +1174,14 @@ async fn describe_schema_holds_every_table_and_view_in_full() {
     );
     cleanup(&path);
 }
+
+/// Plenum reports every `DuckDB` index as whole. This fails when `DuckDB` learns partial indexes.
+#[test]
+fn duckdb_has_no_partial_indexes() {
+    let conn = duckdb::Connection::open_in_memory().expect("open");
+    conn.execute_batch("CREATE TABLE t (a INTEGER, b INTEGER)").expect("seed");
+    let error = conn
+        .execute_batch("CREATE UNIQUE INDEX ix ON t(a) WHERE b > 1")
+        .expect_err("partial index");
+    assert!(error.to_string().to_lowercase().contains("partial"), "{error}");
+}

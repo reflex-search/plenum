@@ -164,7 +164,7 @@
       ],
       "properties": {
         "columns": {
-          "description": "Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`",
+          "description": "Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`",
           "type": "array",
           "items": {
             "type": "string"
@@ -175,7 +175,7 @@
           "type": "string"
         },
         "partial": {
-          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
+          "description": "Present and true when the index covers only the rows that meet a condition, or only the start of a column. `unique` then holds only for what it covers",
           "type": "boolean"
         },
         "unique": {
@@ -195,7 +195,7 @@
       ],
       "properties": {
         "columns": {
-          "description": "Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`",
+          "description": "Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`",
           "type": "array",
           "items": {
             "type": "string"
@@ -206,7 +206,7 @@
           "type": "string"
         },
         "partial": {
-          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
+          "description": "Present and true when the index covers only the rows that meet a condition, or only the start of a column. `unique` then holds only for what it covers",
           "type": "boolean"
         },
         "table": {

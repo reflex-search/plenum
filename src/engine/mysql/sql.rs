@@ -36,13 +36,27 @@ pub(super) const VIEWS: &str = "
     WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     ORDER BY table_name";
 
-/// `?` schema, then the table or `NULL` for every table, twice. One row per index part.
-pub(super) const INDEXES: &str = "
-    SELECT table_name, index_name, non_unique, column_name
+/// A row when the server can index an expression: `MySQL` from 8.0.13, but not `MariaDB`.
+pub(super) const HAS_EXPRESSION_INDEXES: &str = "
+    SELECT column_name
+    FROM information_schema.columns
+    WHERE table_schema = 'information_schema' AND table_name = 'STATISTICS'
+    AND column_name = 'EXPRESSION'";
+
+/// `?` schema, then the table or `NULL` for every table, twice. One row per index part: a column
+/// or an expression. The server reports a prefix length for a spatial index too, which has none.
+pub(super) fn indexes(has_expressions: bool) -> String {
+    let expression = if has_expressions { "expression" } else { "NULL" };
+    format!(
+        "
+    SELECT table_name, index_name, non_unique, column_name, {expression},
+           CASE WHEN index_type != 'SPATIAL' THEN sub_part END
     FROM information_schema.statistics
     WHERE table_schema = ? AND (? IS NULL OR table_name = ?)
     AND index_name != 'PRIMARY'
-    ORDER BY table_name, index_name, seq_in_index";
+    ORDER BY table_name, index_name, seq_in_index"
+    )
+}
 
 /// `?` schema, then the table or view, or `NULL` for all, twice.
 pub(super) const COLUMNS: &str = "
