@@ -116,8 +116,7 @@ pub struct IndexInfo {
     /// Whether this is a unique index
     pub unique: bool,
 
-    /// Present and true when the index covers only the rows that meet a condition, or only the
-    /// start of a column. `unique` then holds only for what it covers
+    /// Present and true when a condition limits the index, so `unique` holds only for some rows
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 }
@@ -267,8 +266,7 @@ pub struct IndexSummary {
     /// Whether this is a unique index
     pub unique: bool,
 
-    /// Present and true when the index covers only the rows that meet a condition, or only the
-    /// start of a column. `unique` then holds only for what it covers
+    /// Present and true when a condition limits the index, so `unique` holds only for some rows
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 

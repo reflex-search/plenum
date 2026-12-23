@@ -573,8 +573,7 @@ fn introspect_products_in_full(dsn_var: &str, tag: &str) {
         {
             "name": "products_prefix",
             "columns": ["id", "code(10)"],
-            "unique": false,
-            "partial": true
+            "unique": false
         },
         { "name": "products_spot", "columns": ["spot"], "unique": false },
     ]);

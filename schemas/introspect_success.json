@@ -175,7 +175,7 @@
           "type": "string"
         },
         "partial": {
-          "description": "Present and true when the index covers only the rows that meet a condition, or only the start of a column. `unique` then holds only for what it covers",
+          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
           "type": "boolean"
         },
         "unique": {
@@ -206,7 +206,7 @@
           "type": "string"
         },
         "partial": {
-          "description": "Present and true when the index covers only the rows that meet a condition, or only the start of a column. `unique` then holds only for what it covers",
+          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
           "type": "boolean"
         },
         "table": {

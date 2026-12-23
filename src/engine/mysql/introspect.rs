@@ -119,15 +119,12 @@ async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<V
             (None, _) => plain_expression(column(row, 4, "index expression")?),
         };
         match indexes.last_mut().filter(|index| index.name == name && index.table == table) {
-            Some(index) => {
-                index.columns.push(part);
-                index.partial |= prefix.is_some();
-            }
+            Some(index) => index.columns.push(part),
             None => indexes.push(IndexSummary {
                 name,
                 table,
                 unique: column::<i64>(row, 2, "non_unique flag")? == 0,
-                partial: prefix.is_some(),
+                partial: false,
                 columns: vec![part],
             }),
         }
