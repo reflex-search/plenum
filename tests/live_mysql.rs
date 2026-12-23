@@ -564,10 +564,26 @@ fn introspect_products_in_full(dsn_var: &str, tag: &str) {
         assert!(ddl.contains(&format!("CHECK ({expression})")), "{expression} is not in {ddl}");
     }
 
-    let index = serde_json::json!(
-        { "name": "products_mixed", "columns": ["net", "slug"], "unique": true }
-    );
-    assert_eq!(table["indexes"], serde_json::json!([index]), "expression parts are left out");
+    let indexes = serde_json::json!([
+        {
+            "name": "products_mixed",
+            "columns": ["net", r"concat(`slug`,_utf8mb4'it\'s')", "slug"],
+            "unique": true
+        },
+        {
+            "name": "products_prefix",
+            "columns": ["id", "code(10)"],
+            "unique": false
+        },
+        { "name": "products_spot", "columns": ["spot"], "unique": false },
+    ]);
+    assert_eq!(table["indexes"], indexes);
+    let mut listed =
+        introspect_data(&home, &dsn, &["--list-indexes", "products"])["indexes"].clone();
+    for index in listed.as_array_mut().expect("index list") {
+        index.as_object_mut().expect("index").remove("table");
+    }
+    assert_eq!(listed, indexes);
 
     let args = ["--table", "products", "--check-constraints", "false"];
     let without = introspect_data(&home, &dsn, &args)["table"].clone();

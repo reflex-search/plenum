@@ -110,7 +110,7 @@ pub struct IndexInfo {
     /// Index name
     pub name: String,
 
-    /// Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`
+    /// Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`
     pub columns: Vec<String>,
 
     /// Whether this is a unique index
@@ -270,7 +270,7 @@ pub struct IndexSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
 
-    /// Key columns; an expression appears as its text, or is left out by `MySQL` and `SQLite`
+    /// Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`
     pub columns: Vec<String>,
 }
 

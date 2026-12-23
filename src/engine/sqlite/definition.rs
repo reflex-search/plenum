@@ -1,11 +1,12 @@
-//! What `SQLite` keeps only in the text of `CREATE TABLE`: checks and generated columns.
+//! What `SQLite` keeps only in the text of `CREATE TABLE` and `CREATE INDEX`: checks, generated
+//! columns and indexed expressions.
 //!
 //! The server has accepted the text, `CHECK` and `AS` are reserved words, and an expression is
 //! always in parentheses. So one of these words directly inside the table's own parentheses can
 //! only start a check or the expression of a generated column.
 
 use crate::capability::dialects;
-use crate::capability::token::{lex, Kind};
+use crate::capability::token::{lex, Kind, Token};
 use crate::engine::{CheckConstraintInfo, DatabaseType};
 use crate::error::{PlenumError, Result};
 
@@ -16,22 +17,51 @@ pub(super) struct Definition {
     pub generated: Vec<String>,
 }
 
-pub(super) fn read(table: &str, text: &str) -> Result<Definition> {
+fn tokens<'a>(owner: &str, text: &'a str) -> Result<Vec<Token<'a>>> {
     let mut tokens = Vec::new();
     for dialect in dialects(DatabaseType::SQLite) {
         tokens = lex(text, dialect).map_err(|error| {
             PlenumError::engine_error(
                 "sqlite",
                 format!(
-                    "Cannot read the check constraints and generated columns of '{table}' from its \
-                     CREATE TABLE text: {} at byte {}",
+                    "Cannot read the CREATE statement of '{owner}': {} at byte {}",
                     error.reason, error.at
                 ),
             )
         })?;
     }
     tokens.retain(|token| !matches!(token.kind, Kind::Space | Kind::Comment));
+    Ok(tokens)
+}
 
+/// The parts of an index as its text writes them: what stands between the commas directly inside
+/// the first parentheses.
+pub(super) fn index_parts(index: &str, text: &str) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    for token in tokens(index, text)? {
+        let closes = token.is_symbol(")");
+        if depth == 1 && (closes || token.is_symbol(",")) {
+            parts.push(text.get(start..token.start).unwrap_or_default().trim().to_string());
+            start = token.start + 1;
+            if closes {
+                break;
+            }
+        } else if closes {
+            depth = depth.saturating_sub(1);
+        } else if token.is_symbol("(") {
+            depth += 1;
+            if depth == 1 {
+                start = token.start + 1;
+            }
+        }
+    }
+    Ok(parts)
+}
+
+pub(super) fn read(table: &str, text: &str) -> Result<Definition> {
+    let tokens = tokens(table, text)?;
     let mut found = Definition::default();
     let mut depth = 0_usize;
     let mut opened = 0;

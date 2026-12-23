@@ -276,7 +276,9 @@ Each column has the engine's own full type in `data_type`, such as `character va
 Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell is not guessed:
 
 - SQLite and DuckDB store no name for some constraints. Plenum then makes one up from the table name, such as `check_users_0`.
-- MySQL and SQLite indexes on an expression list only their plain columns.
+- An index part that is an expression is listed as its text. SQLite's is the text of `CREATE INDEX`, so it can end in `COLLATE` or `DESC`.
+- `partial` marks an index that covers only some rows, so its `unique` holds only for those.
+- A MySQL index on the start of a column is listed with its length, as `code(10)`.
 - MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
 - MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
 
