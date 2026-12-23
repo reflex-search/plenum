@@ -73,6 +73,15 @@ fn split_quoted(text: &str) -> Option<(String, &str)> {
     None
 }
 
+/// The parts of a key or index: plain column names, or expressions such as `toDate(time)`.
+pub(super) fn key_parts(key: &str) -> Vec<String> {
+    let part = |part| match split_quoted(part) {
+        Some((name, "")) => name,
+        _ => part.to_string(),
+    };
+    split_list(key).into_iter().map(part).collect()
+}
+
 /// A tuple element such as `price Decimal(9, 2)` as its name and type.
 pub(super) fn split_field(field: &str) -> (Option<String>, &str) {
     if let Some((name, data_type)) = split_quoted(field) {
@@ -173,6 +182,12 @@ mod tests {
         assert_eq!(names("LowCardinality(Nullable(Enum16('a' = -1)))"), "a");
         assert_eq!(enum_values("Array(Enum8('a' = 1))"), None);
         assert_eq!(enum_values("String"), None);
+    }
+
+    #[test]
+    fn only_a_whole_name_loses_its_quotes_in_a_key() {
+        assert_eq!(key_parts(r"id, `we ird`, `a`+`b`"), ["id", "we ird", "`a`+`b`"]);
+        assert_eq!(key_parts(""), Vec::<String>::new());
     }
 
     #[test]

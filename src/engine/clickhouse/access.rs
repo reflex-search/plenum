@@ -61,7 +61,7 @@ pub(super) fn read_grant(row: &str) -> Option<Vec<Right>> {
     }
     let grant = after(&tokens, &["GRANT"])?;
     let (grant, grantee) = grant.split_at(grant.iter().rposition(|token| token.is_word("TO"))?);
-    let may_pass_on = grantee.last()?.is_word("OPTION");
+    let may_pass_on = grantee.len() > 2 && grantee.last()?.is_word("OPTION");
     let Some(on) = grant.iter().position(|token| token.is_word("ON")) else {
         let roles = text_of(row, grant)?;
         let administered = Right::Server(format!("ADMIN OPTION on role {roles}"));
@@ -80,21 +80,22 @@ pub(super) fn read_grant(row: &str) -> Option<Vec<Right>> {
         let (name, columns) = privilege.split_at(words);
         let name = text_of(row, name)?;
         let columns = text_of(row, columns).unwrap_or_default();
-        if !READS.contains(&name) && !name.starts_with("SHOW ") {
-            rights.push(judge(&format!("{name} on {scope}{columns}"), scope));
+        if !READS.contains(&name) && !privilege.first()?.is_word("SHOW") {
+            rights.push(judge(name, scope, columns));
         }
     }
     if may_pass_on {
-        rights.push(judge(&format!("GRANT OPTION on {scope}"), scope));
+        rights.push(judge("GRANT OPTION", scope, ""));
     }
     Some(rights)
 }
 
-fn judge(right: &str, scope: &str) -> Right {
+fn judge(privilege: &str, scope: &str, columns: &str) -> Right {
+    let right = format!("{privilege} on {scope}{columns}");
     if matches!(scope, "*" | "*.*") {
-        Right::Server(right.to_string())
+        Right::Server(right)
     } else {
-        Right::Object(right.to_string())
+        Right::Object(right)
     }
 }
 

@@ -330,6 +330,13 @@ fn clickhouse_truncation_ends_the_query_on_the_server() {
     assert!(start.elapsed() < Duration::from_secs(20), "the endless query was read on");
     assert!(!still_runs(&marker));
 
+    let marker = unique("bytes");
+    let sql = format!("SELECT number FROM system.numbers WHERE '{marker}' != ''");
+    let envelope = query_with(&require_dsn(DSN), &sql, &["--max-bytes", "10"]);
+    assert_eq!(envelope["data"]["rows"], json!([[0], [1], [2]]), "{envelope}");
+    assert_eq!(envelope["meta"]["truncated_by"], "bytes", "{envelope}");
+    assert!(!still_runs(&marker));
+
     let exact = query_with(&require_dsn(DSN), "SELECT * FROM numbers(2)", &["--max-rows", "2"]);
     assert_eq!(exact["meta"]["rows_truncated"], false, "{exact}");
 }

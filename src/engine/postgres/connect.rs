@@ -53,6 +53,10 @@ impl Session {
         &self.client
     }
 
+    pub(super) const fn client_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+
     /// Close the connection and return `result`, with the reason the connection broke if it did.
     pub(super) async fn close<T>(self, result: Result<T>) -> Result<T> {
         let Self { client, mut connection } = self;

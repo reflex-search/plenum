@@ -18,8 +18,12 @@ CREATE TABLE products (
     label     VARCHAR(300)   AS (CONCAT(code, '-\\x''')) VIRTUAL,
     slug      VARCHAR(20)    DEFAULT (CONCAT('a', '\\b')),
     made_at   DATETIME       NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    spot      POINT          NOT NULL SRID 0,
     PRIMARY KEY (id),
-    UNIQUE KEY products_mixed (net, (LOWER(slug)), slug),
+    -- The server reports a prefix length for a spatial index too, which has none.
+    SPATIAL KEY products_spot (spot),
+    UNIQUE KEY products_mixed (net, (CONCAT(slug, 'it''s')), slug),
+    KEY products_prefix (id, code(10)),
     CONSTRAINT ck_products_net CHECK (net >= 0),
     CONSTRAINT ck_products_code CHECK (code <> 'it''s'),
     CONSTRAINT ck_products_off CHECK (code <> 'off') NOT ENFORCED

@@ -7,7 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Breaking
+
+- MCP: a failed tool call is a result with `isError: true` whose text is JSON with `code` and `message`, so the model sees it. It was the JSON-RPC error `-32603`. Unknown tools and malformed calls return `-32602`
+- MCP: a request needs `initialize` first, or its protocol version in `_meta`. `ping` needs neither
+- `introspect` reports the engine's full column type: `character varying(255)` instead of `character varying`, `mood` instead of `USER-DEFINED`, `text[]` instead of `ARRAY`, `int unsigned` instead of `int`
+- PostgreSQL introspection needs version 12 or later
+
+### Added
+
+- `plenum mcp --locked` limits an agent to the bound connection: arguments that choose, describe or save another one are refused and not offered. DuckDB SQL cannot open other files or URLs there. `SECURITY.md` says what the lock does not stop
+- `plenum mcp --max-rows`, `--max-bytes` and `--timeout-ms` are ceilings for every `query` call. A call that omits a limit gets the ceiling, and one that asks for more is refused
+- MCP protocol 2026-07-28 with `server/discover`, version negotiation for older clients, and tool annotations
+- `introspect --describe-schema` returns every table and view of a schema in one call
+- `introspect` reports `enum_values`, `generated` expressions, `check_constraints`, `materialized` views, `partial` indexes, and `referenced_schema` when a foreign key leaves the schema. `--diff-against` compares them
+- PostgreSQL: materialized views and foreign tables are listed and described
+- `connect --test` and the MCP `connect` tool report `write_access`: whether the database user, or this process for SQLite and DuckDB files, could write outside Plenum, and through which rights
+
+### Changed
+
+- `max_rows` and `max_bytes` stop the work instead of trimming a complete result. With `--max-rows 1`, a query over 1.5 million rows took about 17 MB of memory instead of more than 500 MB on PostgreSQL and MySQL
+- PostgreSQL uses no parallel workers for a query with `max_rows` or `max_bytes`, or whose result has a type without a JSON form of its own
+- PostgreSQL's client-side timeout returns `QUERY_TIMEOUT` instead of `QUERY_FAILED`
+- MCP startup errors are JSON on stderr
+- A MySQL prefix index lists `code(10)` instead of `code`
+
+### Fixed
+
+- PostgreSQL: a query failed when any column was `numeric`, an enum, an array, `interval`, `inet` or another type without a conversion. Every type is returned now, `numeric` as an exact string
+- PostgreSQL: timestamps and times lost their fractions of a second, and infinite dates failed the query
+- PostgreSQL: a read-only role saw no primary keys, foreign keys or view definitions
+- PostgreSQL: foreign keys were mixed up when two tables share a constraint name, and expression, `INCLUDE` and partial indexes listed wrong columns
+- MySQL: a result without rows lists its columns
+- MySQL: describing a missing table or view is `INVALID_INPUT`, and default expressions are no longer escaped twice
+- MySQL and SQLite left expressions out of an index, so a unique index on `(a, lower(b))` looked unique on `a`
+- SQLite: generated columns were missing
+- `time_only` reports `rows_truncated` when a limit cut the count
+- MCP: `tools/call` with `params` that are not an object no longer stops the server
 
 ---
 

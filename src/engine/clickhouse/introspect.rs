@@ -9,7 +9,7 @@ use super::connect::Session;
 use super::error::describe;
 use super::params::{escape, NULL};
 use super::sql;
-use super::types::{check_constraint, enum_values, index, split_list, table_elements};
+use super::types::{check_constraint, enum_values, index, key_parts, table_elements};
 use crate::engine::{
     CheckConstraintInfo, ColumnInfo, IndexInfo, IndexSummary, IntrospectOperation,
     IntrospectResult, TableFields, TableInfo, ViewInfo,
@@ -47,8 +47,8 @@ pub(super) async fn run(
             Ok(IntrospectResult::ViewList { views: views.into_iter().map(|v| v.name).collect() })
         }
         IntrospectOperation::ListIndexes { table } => {
-            let tables =
-                tables(session, database()?, table.as_deref(), &TableFields::all()).await?;
+            let fields = TableFields { columns: false, ..TableFields::all() };
+            let tables = tables(session, database()?, table.as_deref(), &fields).await?;
             let summaries = |TableInfo { name: table, indexes, .. }: TableInfo| {
                 indexes.into_iter().map(move |IndexInfo { name, columns, unique, partial }| {
                     IndexSummary { name, table: table.clone(), unique, partial, columns }
@@ -123,11 +123,6 @@ fn text(value: &Value) -> String {
 
 fn optional_text(value: &Value) -> Option<String> {
     value.as_str().map(String::from)
-}
-
-/// The parts of a key or index: columns, or expressions such as `toDate(time)`.
-fn key_parts(key: &str) -> Vec<String> {
-    split_list(key).into_iter().map(|part| part.trim_matches('`').to_string()).collect()
 }
 
 /// Data-skipping indexes never enforce that values are unique, and cover every row.

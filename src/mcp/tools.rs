@@ -36,8 +36,8 @@ const CONNECT_LOCKED: &str = "Test the one database connection this server uses:
 
 const INTROSPECT: &str = "Read database structure. Give exactly one operation: list_databases, \
     list_schemas, list_tables, list_views, list_indexes, describe_schema, table or view. \
-    describe_schema returns every table and view in full, so it saves one call per table; list the \
-    names first when the schema may be large. The result's 'type' names its shape (table_list, \
+    describe_schema returns every table and view in full, in place of one call per table; list \
+    the names first when the schema may be large. The result's 'type' names its shape (table_list, \
     table_details, schema_details, ...).";
 
 const DIFF: &str = "One more operation, diff_against, returns 'diff' with tables and views added, \

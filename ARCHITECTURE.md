@@ -39,6 +39,10 @@ PostgreSQL, MySQL, SQLite, DuckDB and ClickHouse each have a folder in `src/engi
 
 Validating a connection also reports which rights to write the database user holds. Each engine reads them from its own catalogs, and a failed read makes the answer unknown instead of failing the test. For the embedded engines, `src/engine/file_access.rs` asks the operating system about the file.
 
+Every engine stops reading at `max_rows` or `max_bytes`; `Page` in `src/engine/query.rs` says when. PostgreSQL reads through a portal, so the server computes no more rows than were asked for, but it starts no parallel workers for a portal read in parts. MySQL streams, and closing the connection ends an unfinished query when the server next sends rows. On ClickHouse, Plenum asks the server to end a query whose connection closes. Plenum never sends `KILL`: behind a proxy the connection number may belong to someone else.
+
+PostgreSQL values with a JSON form of their own are read in binary. When a result has any other type, all of it is read as the server's own text through `FETCH`, so no type can make a query fail. That text needs ISO dates, hex `bytea` and full float digits, which are set for that one transaction.
+
 SQLite and DuckDB stop a slow query from a timer thread that repeats its interrupt until the query ends. PostgreSQL uses the server's `statement_timeout`, with a later client deadline as a backstop. MySQL uses a client deadline, with a later server limit as a backstop. ClickHouse gets the same limit on both sides, and closing the connection ends the query.
 
 ClickHouse has no session: every HTTP request carries `readonly=1`, and Plenum first asks the server to confirm it. A user whose profile is already read-only may be forbidden to send settings. With `readonly = 1` in the profile, Plenum then sends none, so only its own deadline ends a slow call and the server may keep working on the query.

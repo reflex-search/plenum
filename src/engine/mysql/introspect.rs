@@ -104,22 +104,28 @@ async fn target_schema(conn: &mut Conn, schema: Option<&str>) -> Result<String> 
     })
 }
 
-/// An expression part of a functional index has no column name and is left out.
 async fn indexes(conn: &mut Conn, schema: &str, table: Option<&str>) -> Result<Vec<IndexSummary>> {
-    let rows = query(conn, sql::INDEXES, one_or_all(schema, table), "list indexes").await?;
+    let expressions = names(conn, sql::HAS_EXPRESSION_INDEXES, (), "look for expressions").await?;
+    let sql = sql::indexes(!expressions.is_empty());
+    let rows = query(conn, &sql, one_or_all(schema, table), "list indexes").await?;
     let mut indexes: Vec<IndexSummary> = Vec::new();
     for row in &rows {
         let table: String = column(row, 0, "table name")?;
         let name: String = column(row, 1, "index name")?;
-        let part: Option<String> = column(row, 3, "column name")?;
+        let prefix: Option<u64> = column(row, 5, "prefix length")?;
+        let part = match (column::<Option<String>>(row, 3, "column name")?, prefix) {
+            (Some(column), Some(length)) => format!("{column}({length})"),
+            (Some(column), None) => column,
+            (None, _) => plain_expression(column(row, 4, "index expression")?),
+        };
         match indexes.last_mut().filter(|index| index.name == name && index.table == table) {
-            Some(index) => index.columns.extend(part),
+            Some(index) => index.columns.push(part),
             None => indexes.push(IndexSummary {
                 name,
                 table,
                 unique: column::<i64>(row, 2, "non_unique flag")? == 0,
                 partial: false,
-                columns: part.into_iter().collect(),
+                columns: vec![part],
             }),
         }
     }

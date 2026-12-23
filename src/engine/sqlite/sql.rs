@@ -36,8 +36,11 @@ pub(super) const FOREIGN_KEYS: &str = r#"SELECT f.id, f."table", f."from",
 pub(super) const TABLE_INDEXES: &str = r#"SELECT name, "unique", partial
      FROM pragma_index_list(?1) WHERE origin = 'c' ORDER BY seq"#;
 
-pub(super) const INDEX_COLUMNS: &str =
-    "SELECT name FROM pragma_index_info(?1) WHERE name IS NOT NULL ORDER BY seqno";
+/// The name is `NULL` for an expression.
+pub(super) const INDEX_COLUMNS: &str = "SELECT name FROM pragma_index_info(?1) ORDER BY seqno";
+
+pub(super) const INDEX_DEFINITION: &str =
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1";
 
 pub(super) const ROW_ESTIMATE: &str =
     "SELECT stat FROM sqlite_stat1 WHERE tbl = ?1 AND idx IS NULL LIMIT 1";

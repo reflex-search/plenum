@@ -557,6 +557,7 @@ fn a_grant_that_allows_no_write_gives_no_right() {
         "GRANT READ ON URL TO agent",
         "GRANT USAGE ON *.* TO agent",
         "GRANT reader TO agent",
+        "GRANT SELECT ON db.t TO option",
         "GRANT SELECT ON to.* TO agent",
         "REVOKE INSERT ON secret.* FROM agent",
     ] {

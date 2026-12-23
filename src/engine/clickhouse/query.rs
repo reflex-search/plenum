@@ -6,7 +6,7 @@ use super::connect::Session;
 use super::error::query_error;
 use super::{explain, params};
 use crate::capability::ReadOnlySql;
-use crate::engine::{Capabilities, ExplainFormat, QueryResult};
+use crate::engine::{Capabilities, ExplainFormat, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
 /// The deadline holds on both sides: the server gets it as `max_execution_time`, and the client
@@ -60,18 +60,14 @@ async fn dispatch(
 
     let mut answer =
         session.rows(statement.as_str(), &params, limit).await.map_err(|e| query_error(&e))?;
-    let mut result =
-        QueryResult { columns: std::mem::take(&mut answer.columns), ..QueryResult::default() };
+    let mut page = Page::new(caps);
     let mut to_skip = caps.offset.unwrap_or(0);
     while let Some(row) = answer.next().await.map_err(|e| query_error(&e))? {
         if to_skip > 0 {
             to_skip -= 1;
-        } else if caps.max_rows.is_some_and(|max| result.rows.len() >= max) {
-            result.rows_truncated = true;
+        } else if !page.push(row) {
             break;
-        } else {
-            result.rows.push(row);
         }
     }
-    Ok(result)
+    Ok(page.into_result(std::mem::take(&mut answer.columns)))
 }

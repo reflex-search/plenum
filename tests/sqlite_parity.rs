@@ -1063,14 +1063,50 @@ async fn foreign_keys_are_listed_in_constraint_order() {
     cleanup(&path);
 }
 
+/// `UNIQUE (a, lower(b))` without its second part would say that `a` alone is unique.
 #[tokio::test]
-async fn expression_index_lists_only_its_named_columns() {
+async fn expression_index_lists_each_part_in_its_position() {
     let (path, config) = seeded_db(
         "expr_index",
-        "CREATE TABLE t (a TEXT, b TEXT); CREATE INDEX ix ON t(lower(a), b);",
+        "CREATE TABLE \"t (x, y)\" (a TEXT, b TEXT);
+         CREATE UNIQUE INDEX \"ix (a)\" ON \"t (x, y)\" -- ON t (none)
+             (a DESC, coalesce(b, ',)') COLLATE NOCASE, b, (a || b)) WHERE lower(b) <> 'x, (y';",
     );
-    assert_eq!(table_details(&config, "t").await.indexes[0].columns, ["b"]);
-    assert_eq!(list_indexes(&config, None).await[0].columns, ["b"]);
+    let expected = ["a", "coalesce(b, ',)') COLLATE NOCASE", "b", "(a || b)"];
+    let index = &table_details(&config, "t (x, y)").await.indexes[0];
+    assert_eq!(index.columns, expected);
+    assert!(index.unique && index.partial);
+    assert_eq!(list_indexes(&config, None).await[0].columns, expected);
+    cleanup(&path);
+}
+
+/// A view left behind by a dropped table has no columns to report. Leaving it out would hide it.
+#[tokio::test]
+async fn describe_schema_names_the_view_it_cannot_describe() {
+    let (path, config) = seeded_db(
+        "broken_view",
+        "CREATE TABLE kept (a INTEGER); CREATE TABLE gone (a INTEGER);
+         CREATE VIEW v_fine AS SELECT a FROM kept; CREATE VIEW v_broken AS SELECT a FROM gone;
+         DROP TABLE gone;",
+    );
+    for operation in [
+        IntrospectOperation::DescribeSchema,
+        IntrospectOperation::ViewDetails { name: "v_broken".to_string() },
+    ] {
+        let result = SqliteEngine::introspect(&config, &operation, None, None).await;
+        let error = result.expect_err("the view cannot be described");
+        assert_eq!(error.error_code(), "ENGINE_ERROR");
+        let message = error.message();
+        assert!(message.contains("'v_broken'") && message.contains("main.gone"), "{message}");
+    }
+    let IntrospectResult::ViewList { views } =
+        SqliteEngine::introspect(&config, &IntrospectOperation::ListViews, None, None)
+            .await
+            .expect("ListViews")
+    else {
+        panic!("Expected ViewList variant");
+    };
+    assert_eq!(views, ["v_broken", "v_fine"]);
     cleanup(&path);
 }
 

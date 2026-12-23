@@ -65,6 +65,10 @@ impl DatabaseEngine for MySqlEngine {
         }
         let mut conn = connect::open(config).await?;
         let result = query::run(&mut conn, sql, params, caps).await;
+        if query::left_early(&result) {
+            connect::abandon(conn).await;
+            return result;
+        }
         connect::close(conn, result).await
     }
 }

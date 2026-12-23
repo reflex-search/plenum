@@ -1392,7 +1392,7 @@ fn postgres16_query_errors_name_the_server_cause() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-const SLEEP_UNTIL_TERMINATED: &str = "SELECT pg_sleep(20) AS plenum_error_cause";
+const SLEEP_UNTIL_TERMINATED: &str = "SELECT pg_sleep(20)::text AS plenum_error_cause";
 
 /// Kill the backend that runs [`SLEEP_UNTIL_TERMINATED`], from a connection of its own.
 fn terminate_sleeper(dsn: String) -> std::thread::JoinHandle<()> {
@@ -1756,4 +1756,518 @@ async fn postgres16_a_user_reported_as_unable_to_write_is_refused_outside_plenum
         )
         .await
         .expect("a user reported as able to write can write");
+}
+
+/// One non-null value for every type `PostgreSQL` 16 ships, except its arrays.
+const TYPE_SAMPLES: &[(&str, &str)] = &[
+    ("aclitem", "'plenum=r/plenum'::aclitem"),
+    ("bit", "B'101'::bit(3)"),
+    ("bool", "true"),
+    ("box", "'(2,2),(1,1)'::box"),
+    ("bpchar", "'ab'::char(4)"),
+    ("bytea", r"'\x00ff5c'::bytea"),
+    ("char", r"'\200'::pg_catalog.char"),
+    ("cid", "'7'::cid"),
+    ("cidr", "'10.0.0.0/8'::cidr"),
+    ("circle", "'<(1,2),3>'::circle"),
+    ("date", "'2024-02-29'::date"),
+    ("datemultirange", "'{[2024-01-01,2024-02-01)}'::datemultirange"),
+    ("daterange", "'[2024-01-01,2024-02-01)'::daterange"),
+    ("float4", "0.1::float4"),
+    ("float8", "0.1::float8"),
+    ("gtsvector", "NULL::gtsvector"),
+    ("inet", "'10.0.0.1'::inet"),
+    ("int2", "(-7)::int2"),
+    ("int2vector", "'1 2'::int2vector"),
+    ("int4", "7"),
+    ("int4multirange", "'{[1,3),[5,8)}'::int4multirange"),
+    ("int4range", "'[1,3)'::int4range"),
+    ("int8", "9223372036854775807::int8"),
+    ("int8multirange", "'{}'::int8multirange"),
+    ("int8range", "'empty'::int8range"),
+    ("interval", "interval '1 year 2 days 03:04:05.6'"),
+    ("json", r#"'{"b": 1, "a": [null]}'::json"#),
+    ("jsonb", r#"'{"b": 1, "a": [null]}'::jsonb"#),
+    ("jsonpath", "'$.a[*]'::jsonpath"),
+    ("line", "'{1,2,3}'::line"),
+    ("lseg", "'[(1,2),(3,4)]'::lseg"),
+    ("macaddr", "'08:00:2b:01:02:03'::macaddr"),
+    ("macaddr8", "'08:00:2b:01:02:03:04:05'::macaddr8"),
+    ("money", "'-1234.50'::money"),
+    ("name", "'pg_class'::name"),
+    ("numeric", "'-1234567890123456789012345.67890'::numeric"),
+    ("nummultirange", "'{[1.5,2.50)}'::nummultirange"),
+    ("numrange", "'(,2.50)'::numrange"),
+    ("oid", "4294967295::oid"),
+    ("oidvector", "'1 2'::oidvector"),
+    ("path", "'[(1,2),(3,4)]'::path"),
+    ("pg_brin_bloom_summary", "NULL::pg_brin_bloom_summary"),
+    ("pg_brin_minmax_multi_summary", "NULL::pg_brin_minmax_multi_summary"),
+    ("pg_dependencies", "NULL::pg_dependencies"),
+    ("pg_lsn", "'16/B374D848'::pg_lsn"),
+    ("pg_mcv_list", "NULL::pg_mcv_list"),
+    ("pg_ndistinct", "NULL::pg_ndistinct"),
+    (
+        "pg_node_tree",
+        "(SELECT conbin FROM pg_constraint WHERE conbin IS NOT NULL ORDER BY oid LIMIT 1)",
+    ),
+    ("pg_snapshot", "'10:20:10,14,15'::pg_snapshot"),
+    ("point", "'(1.5,2)'::point"),
+    ("polygon", "'((1,2),(3,4),(5,0))'::polygon"),
+    ("refcursor", "'c'::refcursor"),
+    ("regclass", "'pg_class'::regclass"),
+    ("regcollation", r#"'"C"'::regcollation"#),
+    ("regconfig", "'english'::regconfig"),
+    ("regdictionary", "'simple'::regdictionary"),
+    ("regnamespace", "'pg_catalog'::regnamespace"),
+    ("regoper", "'||/'::regoper"),
+    ("regoperator", "'+(integer,integer)'::regoperator"),
+    ("regproc", "'pg_sleep'::regproc"),
+    ("regprocedure", "'abs(integer)'::regprocedure"),
+    ("regrole", "'plenum'::regrole"),
+    ("regtype", "'integer'::regtype"),
+    ("text", "'NULL \"quoted\" \\, {braces}'::text"),
+    ("tid", "'(0,1)'::tid"),
+    ("time", "'13:45:30.25'::time"),
+    ("timestamp", "'2024-02-29 13:45:30.026490'::timestamp"),
+    ("timestamptz", "'2024-02-29 13:45:30.5+05:30'::timestamptz"),
+    ("timetz", "'13:45:30.25+02'::timetz"),
+    ("tsmultirange", "'{[2024-01-01,2024-02-01)}'::tsmultirange"),
+    ("tsquery", "'fat & !cat'::tsquery"),
+    ("tsrange", "'[2024-01-01,2024-02-01)'::tsrange"),
+    ("tstzmultirange", "'{[2024-01-01,2024-02-01)}'::tstzmultirange"),
+    ("tstzrange", "'[2024-01-01,2024-02-01)'::tstzrange"),
+    ("tsvector", "'a fat cat'::tsvector"),
+    ("txid_snapshot", "'10:20:10,14,15'::txid_snapshot"),
+    ("uuid", "'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'::uuid"),
+    ("varbit", "B'101'::varbit"),
+    ("varchar", "'é, 🎉'::varchar"),
+    ("xid", "'7'::xid"),
+    ("xid8", "'7'::xid8"),
+    ("xml", "'<a b=\"1\">x</a>'::xml"),
+];
+
+/// What the types with a JSON form of their own become. Every other type is the server's text.
+fn json_form(ty: &str) -> Option<Value> {
+    Some(match ty {
+        "bool" => serde_json::json!(true),
+        "bytea" => serde_json::json!("AP9c"),
+        "bpchar" => serde_json::json!("ab  "),
+        "float4" => serde_json::json!(f64::from(0.1_f32)),
+        "float8" => serde_json::json!(0.1),
+        "int2" => serde_json::json!(-7),
+        "int4" => serde_json::json!(7),
+        "int8" => serde_json::json!(i64::MAX),
+        "json" | "jsonb" => serde_json::json!({"b": 1, "a": [null]}),
+        "timestamp" => serde_json::json!("2024-02-29T13:45:30.026490"),
+        "timestamptz" => serde_json::json!("2024-02-29T08:15:30.500+00:00"),
+        "time" => serde_json::json!("13:45:30.250"),
+        _ => return None,
+    })
+}
+
+/// The first row, or the error envelope as a string.
+fn first_row(home: &Path, dsn: &str, sql: &str) -> Value {
+    let (_, stdout) = run_plenum(home, &["query", "--dsn", dsn, "--sql", sql]);
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("stdout is JSON");
+    envelope.pointer("/data/rows/0").cloned().unwrap_or_else(|| Value::from(envelope.to_string()))
+}
+
+/// Every type in the server's catalog has a sample, and every sample comes back: alone, next to
+/// a type read as text, and inside an array.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_returns_every_catalog_type() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("every_type");
+
+    let shipped = scalar_query(
+        &home,
+        &dsn,
+        "SELECT array_agg(typname ORDER BY typname) FROM pg_type
+         WHERE typnamespace = 'pg_catalog'::regnamespace AND typtype IN ('b', 'e', 'r', 'm', 'd')
+         AND NOT (typcategory = 'A' AND typlen = -1 AND typname LIKE '\\_%')",
+    );
+    let mut sampled: Vec<_> = TYPE_SAMPLES.iter().map(|(ty, _)| (*ty).to_string()).collect();
+    sampled.sort();
+    assert_eq!(string_vec(&shipped), sampled, "add a sample for each new type");
+
+    let without_array = scalar_query(
+        &home,
+        &dsn,
+        "SELECT array_agg(typname) FROM pg_type
+         WHERE typnamespace = 'pg_catalog'::regnamespace AND typarray = 0",
+    );
+    let without_array = string_vec(&without_array);
+
+    let mut failures = Vec::new();
+    for (ty, sample) in TYPE_SAMPLES {
+        let alone = first_row(&home, &dsn, &format!("SELECT {sample}"));
+        let has_array = !without_array.iter().any(|name| name == ty);
+        let array = if has_array { "ARRAY[v, NULL]" } else { "ARRAY[format('%s', v), NULL]" };
+        let mixed = format!(
+            "SELECT v, format('%s', v), {array} FROM (SELECT {sample} AS v OFFSET 0) AS sample"
+        );
+        let mixed = first_row(&home, &dsn, &mixed);
+        let is_null = sample.starts_with("NULL::");
+        let server_text = if is_null { Value::Null } else { mixed[1].clone() };
+        let expected = json_form(ty).unwrap_or(server_text);
+        if alone != serde_json::json!([expected]) {
+            failures.push(format!("{ty} alone: expected {expected}, got {alone}"));
+        }
+        let array = if has_array { &mixed[2] } else { &serde_json::json!([expected, null]) };
+        if mixed[0] != expected || *array != serde_json::json!([expected, null]) {
+            failures.push(format!("{ty} as text: expected {expected}, got {mixed}"));
+        }
+        if expected.is_null() != is_null {
+            failures.push(format!("{ty}: the sample is null"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Types outside the catalog list: enums, domains, composites, pseudo-types and odd arrays.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_returns_values_faithfully() {
+    use serde_json::json;
+
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("faithful");
+
+    let mut failures = Vec::new();
+    for (sql, expected) in [
+        ("SELECT 'ok'::mood, ARRAY['ok', NULL]::mood[]", json!(["ok", ["ok", null]])),
+        ("SELECT avg(unit_price) FROM order_items", json!(["11.8700000000000000"])),
+        (
+            "SELECT 1.10::numeric, 'NaN'::numeric, '-Infinity'::numeric, 1e30::numeric",
+            json!(["1.10", "NaN", "-Infinity", "1000000000000000000000000000000"]),
+        ),
+        (
+            "SELECT 'nan'::float8, ARRAY['-inf', 1.5]::float8[], ARRAY[1.10, 'NaN']::numeric[]",
+            json!([null, [null, 1.5], ["1.10", "NaN"]]),
+        ),
+        ("SELECT c_tags, c_matrix FROM type_matrix WHERE id = 1", {
+            json!([["red", "green 🌿", "blue"], [[1, 2], [3, 4]]])
+        }),
+        ("SELECT c_tags, c_matrix FROM type_matrix WHERE id = 2", json!([[], null])),
+        ("SELECT ARRAY[1, 2] || NULL::int, '[0:1]={7,8}'::int[]", json!([[1, 2, null], [7, 8]])),
+        (
+            r#"SELECT ARRAY['NULL', NULL, 'null', '', ' a ', 'b,c', 'd"e', 'f\g', '{h}', E'i\nj']"#,
+            json!([["NULL", null, "null", "", " a ", "b,c", "d\"e", "f\\g", "{h}", "i\nj"]]),
+        ),
+        (
+            "SELECT ARRAY['(1,1),(0,0)', '(2,2),(1,1)']::box[]",
+            json!([["(1,1),(0,0)", "(2,2),(1,1)"]]),
+        ),
+        (
+            "SELECT ARRAY[ARRAY['2024-01-15 10:00:00.5+02']]::timestamptz[]",
+            json!([[["2024-01-15T08:00:00.500+00:00"]]]),
+        ),
+        (
+            r#"SELECT ARRAY['{"a":1}', '[]']::jsonb[], ARRAY['\x00ff', '\x']::bytea[]"#,
+            json!([[{"a": 1}, []], ["AP8=", ""]]),
+        ),
+        ("SELECT ROW(1, 'a b', NULL), ARRAY[ROW(1, 2)]", json!(["(1,\"a b\",)", ["(1,2)"]])),
+        ("SELECT o FROM orders o ORDER BY 1 LIMIT 1", {
+            json!(["(1,1,shipped,\"2024-02-01 09:00:00\")"])
+        }),
+        ("SELECT pg_sleep(0), 'a'::unknown, textout('b')", json!(["", "a", "b"])),
+        ("SELECT data_type FROM information_schema.columns LIMIT 0", Value::Null),
+        (
+            "SELECT ordinal_position, ARRAY[ordinal_position] FROM information_schema.columns \
+             WHERE table_name = 'orders' AND column_name = 'status'",
+            json!([3, [3]]),
+        ),
+        ("SELECT '1e400'::jsonb, 'null'::jsonb", json!([format!("1{}", "0".repeat(400)), null])),
+    ] {
+        let got = match first_row(&home, &dsn, sql) {
+            Value::String(envelope) if envelope.contains(r#""rows":[]"#) => Value::Null,
+            row => row,
+        };
+        if got != expected {
+            failures.push(format!("{sql}: expected {expected}, got {got}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Dates and times keep their fraction and their odd values, in both ways of reading them.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_returns_dates_and_times_exactly() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("dates");
+
+    let mut failures = Vec::new();
+    for (value, expected) in [
+        ("'2024-01-15 13:45:30'::timestamp", "2024-01-15T13:45:30"),
+        ("'2024-01-15 13:45:30.123'::timestamp", "2024-01-15T13:45:30.123"),
+        ("'2024-01-15 13:45:30.000001'::timestamp", "2024-01-15T13:45:30.000001"),
+        ("'infinity'::timestamp", "infinity"),
+        ("'-infinity'::timestamp", "-infinity"),
+        ("'0044-03-15 10:00:00.5 BC'::timestamp", "-0043-03-15T10:00:00.500"),
+        ("'12024-01-15 13:45:30'::timestamp", "+12024-01-15T13:45:30"),
+        ("'2024-01-15 13:45:30+00'::timestamptz", "2024-01-15T13:45:30+00:00"),
+        ("'2024-01-15 23:45:30.12-03:30'::timestamptz", "2024-01-16T03:15:30.120+00:00"),
+        ("'infinity'::timestamptz", "infinity"),
+        ("'-infinity'::timestamptz", "-infinity"),
+        ("'0044-03-15 10:00:00+00 BC'::timestamptz", "-0043-03-15T10:00:00+00:00"),
+        ("'2024-01-15'::date", "2024-01-15"),
+        ("'infinity'::date", "infinity"),
+        ("'-infinity'::date", "-infinity"),
+        ("'0044-03-15 BC'::date", "-0043-03-15"),
+        ("'12024-01-15'::date", "+12024-01-15"),
+        ("'13:45:30'::time", "13:45:30"),
+        ("'13:45:30.000001'::time", "13:45:30.000001"),
+        ("'24:00:00'::time", "24:00:00"),
+    ] {
+        for sql in [format!("SELECT {value}"), format!("SELECT {value}, 1.0")] {
+            let got = first_row(&home, &dsn, &sql);
+            if got[0] != expected {
+                failures.push(format!("{sql}: expected {expected}, got {got}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A database of its own, where settings and extensions disturb no other test.
+struct OwnDatabase {
+    dsn: String,
+    runtime: tokio::runtime::Runtime,
+    main_dsn: String,
+    name: String,
+}
+
+impl OwnDatabase {
+    fn create(tag: &str, setup: &[&str]) -> Self {
+        let main_dsn = require_dsn(POSTGRES_DSN_VAR);
+        let name = format!("plenum_{tag}_{}", std::process::id());
+        let (server, _) = main_dsn.rsplit_once('/').expect("DSN names a database");
+        let dsn = format!("{server}/{name}");
+        let runtime = tokio::runtime::Runtime::new().expect("start runtime");
+        let database = Self { dsn, runtime, main_dsn, name };
+        database.run(&database.main_dsn, &format!("CREATE DATABASE {}", database.name));
+        for sql in setup {
+            database.run(&database.dsn, &sql.replace("$DATABASE", &database.name));
+        }
+        database
+    }
+
+    fn run(&self, dsn: &str, sql: &str) {
+        self.runtime.block_on(async {
+            let (client, connection) =
+                tokio_postgres::connect(dsn, tokio_postgres::NoTls).await.expect("connect");
+            tokio::spawn(connection);
+            client.batch_execute(sql).await.unwrap_or_else(|e| panic!("{sql}: {e:?}"));
+        });
+    }
+}
+
+impl Drop for OwnDatabase {
+    fn drop(&mut self) {
+        self.run(&self.main_dsn, &format!("DROP DATABASE {} WITH (FORCE)", self.name));
+    }
+}
+
+/// `seg` and `odd` have no binary output, and `odd` separates array elements with a colon.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_returns_extension_types() {
+    let database = OwnDatabase::create(
+        "extensions",
+        &[
+            "CREATE EXTENSION seg; CREATE EXTENSION hstore; CREATE EXTENSION citext;
+             CREATE EXTENSION ltree; CREATE EXTENSION isn",
+            "CREATE TYPE odd;
+             CREATE FUNCTION odd_in(cstring) RETURNS odd
+                 LANGUAGE internal IMMUTABLE STRICT AS 'textin';
+             CREATE FUNCTION odd_out(odd) RETURNS cstring
+                 LANGUAGE internal IMMUTABLE STRICT AS 'textout';
+             CREATE TYPE odd (INPUT = odd_in, OUTPUT = odd_out, DELIMITER = ':');",
+        ],
+    );
+    let home = scratch_home("extensions");
+
+    let row = first_row(
+        &home,
+        &database.dsn,
+        "SELECT '1 .. 2'::seg, 'a=>1'::hstore, 'Ab'::citext, 'a.b'::ltree, \
+         ARRAY['a=>1', NULL]::hstore[], '978-0-393-04002-9'::isbn13, ARRAY['a,b', 'c:d']::odd[]",
+    );
+    assert_eq!(
+        row,
+        serde_json::json!([
+            "1 .. 2",
+            "\"a\"=>\"1\"",
+            "Ab",
+            "a.b",
+            ["\"a\"=>\"1\"", null],
+            "978-0-393-04002-9",
+            ["a,b", "c:d"]
+        ])
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Output settings that a database or role may carry change neither the values nor the format,
+/// and the settings that decide what a statement means are left alone.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_output_does_not_depend_on_server_settings() {
+    let database = OwnDatabase::create(
+        "settings",
+        &["ALTER DATABASE $DATABASE SET datestyle = 'German, DMY';
+           ALTER DATABASE $DATABASE SET bytea_output = 'escape';
+           ALTER DATABASE $DATABASE SET extra_float_digits = -10;
+           ALTER DATABASE $DATABASE SET timezone = 'Africa/Monrovia'"],
+    );
+    let home = scratch_home("settings");
+
+    let values = "'2024-02-01 10:00:00.5'::timestamp, '1950-02-01 10:00:00+00'::timestamptz, \
+                  '03/02/2024'::date, '\\x00ff'::bytea, 0.1::float8 + 0.2, \
+                  current_setting('timezone')";
+    let expected = serde_json::json!([
+        "2024-02-01T10:00:00.500",
+        "1950-02-01T10:00:00+00:00",
+        "2024-02-03",
+        "AP8=",
+        0.1 + 0.2,
+        "Africa/Monrovia"
+    ]);
+    for sql in [format!("SELECT {values}"), format!("SELECT {values}, 1.0")] {
+        let mut row = first_row(&home, &database.dsn, &sql);
+        row.as_array_mut().unwrap_or_else(|| panic!("{sql} failed")).truncate(6);
+        assert_eq!(row, expected, "{sql}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Run `sql` with limits and return the envelope.
+fn limited(home: &Path, dsn: &str, sql: &str, limits: &[&str]) -> Value {
+    let mut args = vec!["query", "--dsn", dsn, "--sql", sql];
+    args.extend_from_slice(limits);
+    let (_, stdout) = run_plenum(home, &args);
+    serde_json::from_str(stdout.trim()).expect("stdout is JSON")
+}
+
+/// Nothing past the limits is computed: row 5000 divides by zero, and the endless series would
+/// run into the timeout.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_stops_at_the_limits() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("stops");
+
+    let fails_later = "SELECT g, 1 / (5000 - g) FROM generate_series(1, 10000) g";
+    let fails_later_as_text = "SELECT g, 1.0 / (5000 - g) FROM generate_series(1, 10000) g";
+    let endless = "SELECT generate_series(1::int8, 1000000000000000)";
+    let endless_as_text = "SELECT generate_series(1::numeric, 1000000000000000)";
+    let timeout = ["--timeout-ms", "20000"];
+    for (sql, limits, first, count) in [
+        (fails_later, &["--max-rows", "10"][..], "1", 10),
+        (fails_later, &["--max-rows", "10", "--offset", "4000"], "4001", 10),
+        (fails_later, &["--max-bytes", "100"], "1", 18),
+        (fails_later_as_text, &["--max-rows", "10"], "1", 10),
+        (fails_later_as_text, &["--max-rows", "10", "--offset", "4000"], "4001", 10),
+        (endless, &["--max-rows", "3"], "1", 3),
+        (endless, &["--max-rows", "0"], "", 0),
+        (endless, &["--max-bytes", "2000", "--max-rows", "1000000000"], "1", 421),
+        (endless_as_text, &["--max-rows", "3", "--offset", "1000"], "1001", 3),
+        (endless_as_text, &["--max-bytes", "20"], "1", 4),
+    ] {
+        let envelope = limited(&home, &dsn, sql, &[limits, &timeout].concat());
+        let rows = envelope["data"]["rows"].as_array().unwrap_or_else(|| panic!("{envelope}"));
+        assert_eq!(rows.len(), count, "{sql} {limits:?}");
+        if let Some(row) = rows.first() {
+            let got = row[0].as_str().map_or_else(|| row[0].to_string(), String::from);
+            assert_eq!(got, first, "{sql} {limits:?}");
+        }
+        assert_eq!(envelope["meta"]["has_more"], true, "{sql} {limits:?}");
+        let by_bytes = limits.contains(&"--max-bytes");
+        assert_eq!(envelope["meta"]["truncated_by"] == "bytes", by_bytes, "{sql} {limits:?}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Pages end exactly where the rows end, also when the rows come in several batches.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_pages_end_with_the_rows() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("pages");
+
+    for sql in ["SELECT n FROM bulk_rows ORDER BY n", "SELECT n, 1.0 FROM bulk_rows ORDER BY n"] {
+        for (limits, count, has_more) in [
+            (&[][..], 1500, false),
+            (&["--max-rows", "1500"], 1500, false),
+            (&["--max-rows", "1499"], 1499, true),
+            (&["--offset", "1000"], 500, false),
+            (&["--offset", "1000", "--max-rows", "500"], 500, false),
+            (&["--offset", "1000", "--max-rows", "499"], 499, true),
+            (&["--offset", "1500"], 0, false),
+            (&["--offset", "9999999999", "--max-rows", "5"], 0, false),
+            (&["--max-bytes", "1000000"], 1500, false),
+            (&["--max-bytes", "1000000", "--max-rows", "700"], 700, true),
+        ] {
+            let envelope = limited(&home, &dsn, sql, limits);
+            assert_eq!(envelope["meta"]["rows_returned"], count, "{sql} {limits:?}: {envelope}");
+            assert_eq!(envelope["meta"]["has_more"], has_more, "{sql} {limits:?}");
+            assert_eq!(envelope["data"]["columns"][0], "n", "{sql} {limits:?}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// 300 rows take 1.2 seconds in batches of 100 and 200, so no single batch reaches the timeout.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_timeout_covers_every_batch() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("batches");
+
+    for sql in [
+        "SELECT 1 FROM generate_series(1, 300) WHERE pg_sleep(0.004) IS NOT NULL",
+        "SELECT 1.0 FROM generate_series(1, 300) WHERE pg_sleep(0.004) IS NOT NULL",
+    ] {
+        let limits = ["--max-bytes", "1000000", "--timeout-ms", "1000"];
+        let envelope = limited(&home, &dsn, sql, &limits);
+        assert_error_code(&envelope, "QUERY_TIMEOUT");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A query that is left early does not go on in the server.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_query_left_early_ends_on_the_server() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("left_early");
+
+    let sql = "SELECT g AS plenum_left_early, pg_sleep(CASE WHEN g > 5 THEN 30 ELSE 0 END)::text
+               FROM (SELECT generate_series(1, 100) AS g) AS slow";
+    let envelope = limited(&home, &dsn, sql, &["--max-rows", "2"]);
+    assert_eq!(envelope["meta"]["rows_returned"], 2, "{envelope}");
+
+    let still_there = "SELECT count(*) FROM pg_stat_activity
+                       WHERE query LIKE '%AS plenum_left_early%' AND pid <> pg_backend_pid()";
+    let gone = (0..50).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        scalar_query(&home, &dsn, still_there) == 0
+    });
+    assert!(gone, "the server still holds the query");
+
+    let _ = std::fs::remove_dir_all(&home);
 }

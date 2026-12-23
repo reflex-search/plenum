@@ -84,7 +84,16 @@ fn list_indexes(conn: &Connection, table: Option<&str>) -> Result<Vec<IndexSumma
 }
 
 fn index_columns(conn: &Connection, index: &str) -> Result<Vec<String>> {
-    collect(conn, "read index columns", sql::INDEX_COLUMNS, [index], |row| row.get(0))
+    let names: Vec<Option<String>> =
+        collect(conn, "read index columns", sql::INDEX_COLUMNS, [index], |row| row.get(0))?;
+    if names.iter().all(Option::is_some) {
+        return Ok(names.into_iter().flatten().collect());
+    }
+    let text: String = conn
+        .query_row(sql::INDEX_DEFINITION, [index], |row| row.get(0))
+        .map_err(driver_error("read index definition"))?;
+    let parts = definition::index_parts(index, &text)?;
+    Ok(names.into_iter().zip(parts).map(|(name, part)| name.unwrap_or(part)).collect())
 }
 
 fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<TableInfo> {
