@@ -256,8 +256,6 @@ fn table_functions_that_only_read_are_accepted() {
             "SELECT * FROM numbers(10)",
             "SELECT * FROM Numbers(10) AS a, generate_series(1, 5) AS b",
             "SELECT * FROM merge('db', '^events')",
-            "SELECT * FROM generateRandom('a Int8') LIMIT 1",
-            "SELECT * FROM values('a Int8', 1, 2)",
             "SELECT * FROM cluster('c', db.t)",
             "SELECT * FROM view(SELECT 1)",
             "DESCRIBE numbers(1)",
@@ -274,10 +272,120 @@ fn ordinary_functions_near_tables_are_accepted() {
             "SELECT extract(YEAR FROM toDate(time)), substring(a FROM length(b)) FROM t",
             "SELECT * FROM t ARRAY JOIN arrayMap(x -> x, a) AS b, arrayMap(x -> x, c) AS d",
             "SELECT * FROM a JOIN b ON lower(a.x) = lower(b.x), c",
-            "SELECT * FROM t WHERE f(x) GROUP BY g(x), h(x) ORDER BY i(x), j(x)",
+            "SELECT * FROM t WHERE not(x) GROUP BY abs(x), exp(x) ORDER BY abs(x), exp(x)",
             "SELECT a IS DISTINCT FROM lower(b), a IS NOT DISTINCT FROM upper(b) FROM t",
             "SELECT n FROM t ORDER BY n WITH FILL FROM toDate('2024-01-01') TO toDate('2025-01-01')",
-            "SELECT f(x) AS from, g(y) FROM t",
+            "SELECT abs(x) AS from, exp(y) FROM t",
+        ],
+    );
+}
+
+#[test]
+fn a_function_that_reads_a_structure_or_sql_from_text_is_rejected() {
+    assert_rejected(
+        ClickHouse,
+        &[
+            "SELECT b FROM values($$x Int8, b UInt64 ALIAS generateSerialID('x')$$, 1)",
+            "SELECT b FROM values({s:String}, 1)",
+            "SELECT b FROM cluster('default', values('x Int8, b UInt64 ALIAS sleep(1)', 1))",
+            "SELECT b FROM generateRandom(concat('x Int8, b UInt8 ALIAS ', 'sleep(1)'))",
+            "SELECT * FROM null('a Int8')",
+            "SELECT * FROM viewIfPermitted(SELECT 1 ELSE null('a Int8'))",
+            "SELECT * FROM fuzzJSON('{}')",
+            "SELECT * FROM fuzzQuery('SELECT 1')",
+            "SELECT * FROM format('JSONEachRow', 'x Int8, b UInt8 ALIAS sleep(1)', '{}')",
+            "SELECT * FROM format({f:String}, 'x Int8', '{}')",
+            "SELECT format(concat('JSON', '{}'), 'x')",
+            "SELECT structureToProtobufSchema('b UInt64 ALIAS generateSerialID(1)')",
+            "SELECT structureToCapnProtoSchema('b UInt64 ALIAS generateSerialID(1)')",
+            "SELECT arrayReduce('quantile(sleep(1))', [1])",
+            "SELECT arrayReduce({f:String}, [1])",
+            "SELECT arrayReduce('sum' || '', [1])",
+            r"SELECT arrayReduce('quantile\x28sleep(1)\x29', [1])",
+            "SELECT arrayReduceInRanges('quantile(sleep(1))', [(1, 1)], [1])",
+            "SELECT initializeAggregation('quantile(sleep(1))', 1)",
+            "SELECT * APPLY arrayReduce FROM t",
+            "SELECT * APPLY initializeAggregation('sum') FROM t",
+        ],
+    );
+    assert_accepted(
+        ClickHouse,
+        &["SELECT arrayReduce('sumIf', [1], [1]), initializeAggregation('sumState', 1)"],
+    );
+}
+
+#[test]
+fn a_function_named_after_apply_is_called() {
+    assert_rejected(
+        ClickHouse,
+        &[
+            "SELECT * APPLY(file) FROM (SELECT 'agent.key')",
+            "SELECT * apply sleep FROM t",
+            "SELECT * APPLY(`file`) FROM t",
+            "SELECT * APPLY \"file\" FROM t",
+            "SELECT * APPLY toString APPLY file FROM t",
+            "SELECT * APPLY(logTrace, 'p') FROM t",
+            "SELECT * APPLY/**/(/**/file) FROM t",
+            "SELECT COLUMNS('a') APPLY file FROM t",
+            "SELECT * EXCEPT (a) APPLY(file) FROM t",
+            "SELECT * APPLY(x -> file(x)) FROM t",
+            "SELECT * APPLY((x) -> file(x)) FROM t",
+            "SELECT * APPLY((file)) FROM t",
+            "SELECT * APPLY 'file' FROM t",
+            "SELECT * APPLY {f:Identifier} FROM t",
+            "SELECT * APPLY unknownFunction FROM t",
+        ],
+    );
+    assert_accepted(
+        ClickHouse,
+        &[
+            "SELECT * APPLY toString APPLY(length) FROM t",
+            "SELECT * APPLY(quantile(0.5), 'p_') FROM t",
+            "SELECT COLUMNS('a') APPLY(x -> lower(x)) APPLY((x) -> upper(x)) FROM t",
+            "SELECT apply, `apply` FROM (SELECT 1 AS apply)",
+        ],
+    );
+}
+
+#[test]
+fn a_name_that_is_also_a_keyword_cannot_hide_a_function() {
+    assert_rejected(
+        ClickHouse,
+        &[
+            "SELECT as FROM loop(system.one)",
+            "SELECT is distinct FROM loop(system.one)",
+            "SELECT with fill FROM loop(system.one)",
+            "SELECT * FROM limit, loop(system.one)",
+            "SELECT * FROM t AS where, loop(system.one)",
+            "SELECT * FROM (WITH 1 AS a FROM loop(system.one) SELECT a)",
+            "SELECT * FROM ((SELECT 1) UNION ALL FROM loop(system.one) SELECT 1)",
+            "SELECT 1 IN loop(system.one)",
+        ],
+    );
+}
+
+#[test]
+fn a_function_nobody_reviewed_is_rejected() {
+    assert_rejected(
+        ClickHouse,
+        &[
+            "SELECT my_function(1)",
+            "SELECT {f:Identifier}('x')",
+            "SELECT * FROM {f:Identifier}('x')",
+            "SELECT 'file'('x')",
+            "SELECT sleepIf(1, 1)",
+            "SELECT toStringIf(1, 1)",
+            "SELECT * FROM pv(i = 1)",
+            "SELECT * FROM db.pv(i = 1)",
+            "SELECT * FROM db.file('x')",
+        ],
+    );
+    assert_accepted(
+        ClickHouse,
+        &[
+            "SELECT sumIf(a, b), uniqStateIf(a, b), avgOrNullIf(a, b), sumSimpleState(a) FROM t",
+            "SELECT CAST(a AS Decimal(9, 2)), a::Array(Nullable(String)), b::double precision FROM t",
+            "SELECT DATE_ADD(DAY, 1, d), grouping(a), exists(SELECT 1), COUNT(*) FROM t GROUP BY a",
         ],
     );
 }

@@ -710,6 +710,9 @@ mod clickhouse {
             "USE system",
             "SELECT sleep(0.1)",
             "SELECT sleepEachRow(0.1)",
+            "SELECT * APPLY(file) FROM (SELECT 'ca.pem')",
+            "SELECT b FROM values('x Int8, b String ALIAS file(''ca.pem'')', 1)",
+            "SELECT arrayReduce('quantile(generateSerialID(''x''))', [1])",
             "SELECT logTrace('x')",
             "SELECT file('ca.pem')",
             "SELECT hasColumnInTable('127.0.0.1:1', 'default', '', 'system', 'one', 'dummy')",
@@ -738,8 +741,8 @@ mod clickhouse {
             "SELECT * FROM view(SELECT 1)",
             "SELECT * FROM merge('plenum_test', 'orders')",
             "SELECT * FROM cluster('default', plenum_test.orders)",
-            "SELECT * FROM fuzzQuery('SELECT 1', 100, 1) LIMIT 1",
-            "SELECT * FROM generateRandom('a Int8', 1) LIMIT 1",
+            "SELECT * APPLY(toString) FROM side_effect_canary",
+            "SELECT arrayReduce('sum', [1, 2]), format('{}', note) FROM side_effect_canary",
             "SELECT * FROM mergeTreeIndex('plenum_test', 'orders')",
             "SELECT generateUUIDv7(), rand(), generateSnowflakeID()",
             "SELECT * FROM orders ORDER BY total LIMIT 1",
@@ -758,51 +761,45 @@ mod clickhouse {
         assert_eq!(run(&client, STATE).await.unwrap(), before);
     }
 
-    /// Functions with a telling name that were reviewed and only read the server or their input.
-    const REVIEWED_FUNCTIONS: &[&str] = &[
-        "blockSerializedSize",
-        "connectionId",
-        "connection_id",
-        "currentProfiles",
-        "defaultProfiles",
-        "dumpColumnStructure",
-        "enabledProfiles",
-        "filesystemAvailable",
-        "filesystemCapacity",
-        "filesystemUnreserved",
-        "fullHostName",
-        "getServerPort",
-        "getServerSetting",
-        "getSubcolumn",
-        "getTypeSerializationStreams",
-        "hostName",
-        "hostname",
-        "serverTimeZone",
-        "serverTimezone",
-        "serverUUID",
-        "showCertificate",
-        "timeSeriesStoreTags",
-        "toColumnTypeName",
-        "zookeeperSessionUptime",
+    /// Reviewed and refused: they reach a file or another server, wait, write, show the request's
+    /// headers with the password, evaluate SQL inside a text, or exist for tests of the server.
+    const REFUSED_FUNCTIONS: &[&str] = &[
+        "__actionName",
+        "__bitBoolMaskAnd",
+        "__bitBoolMaskOr",
+        "__bitSwapLastTwo",
+        "__bitWrapperFunc",
+        "__getScalar",
+        "__patchPartitionID",
+        "__scalarSubqueryResult",
+        "aggThrow",
+        "arrayReduce",
+        "arrayReduceInRanges",
+        "catboostEvaluate",
+        "file",
+        "format",
+        "generateSerialID",
+        "getClientHTTPHeader",
+        "hasColumnInTable",
+        "initializeAggregation",
+        "logTrace",
+        "sleep",
+        "sleepEachRow",
+        "structureToCapnProtoSchema",
+        "structureToProtobufSchema",
     ];
 
     const REVIEWED_TABLE_FUNCTIONS: &[&str] = &[
         "cluster",
         "clusterAllReplicas",
-        "fuzzJSON",
-        "fuzzQuery",
-        "generateRandom",
         "generateSeries",
         "generate_series",
         "merge",
         "mergeTreeIndex",
         "mergeTreeProjection",
-        "null",
         "numbers",
         "numbers_mt",
-        "values",
         "view",
-        "viewIfPermitted",
     ];
 
     async fn names(sql: &str) -> Vec<String> {
@@ -811,24 +808,142 @@ mod clickhouse {
         answer.lines().map(name).collect()
     }
 
+    async fn functions() -> Vec<String> {
+        names("SELECT name FROM system.functions WHERE origin = 'System' ORDER BY name").await
+    }
+
+    async fn table_functions() -> Vec<String> {
+        names("SELECT name FROM system.table_functions ORDER BY name").await
+    }
+
+    fn accepts(sql: &str) -> bool {
+        ReadOnlySql::check(sql, DatabaseType::ClickHouse).is_ok()
+    }
+
+    /// Every place in the server's grammar where `name` can stand for a function.
+    fn ways_to_reach(name: &str) -> Vec<String> {
+        let mut ways = Vec::new();
+        let quoted = [format!("`{name}`"), format!("\"{name}\"")];
+        let spelled = [name.to_string(), name.to_uppercase(), name.to_lowercase()];
+        for name in spelled.into_iter().chain(quoted) {
+            let calls = [
+                format!("{name}('x')"),
+                format!("{name}/**/\n('x')"),
+                format!("db.{name}('x')"),
+                format!("cluster('default', {name}('x'))"),
+                format!("view(SELECT {name}('x'))"),
+                format!("merge('db', {name}('x'))"),
+                format!("numbers({name}('x'))"),
+            ];
+            for call in calls {
+                ways.extend([
+                    format!("SELECT {call}"),
+                    format!("SELECT 1 IN {call}"),
+                    format!("SELECT toString({call}) AS a, a"),
+                    format!("SELECT x -> {call}"),
+                    format!("WITH {call} AS a SELECT a"),
+                    format!("SELECT * REPLACE ({call} AS a) FROM t"),
+                    format!("SELECT * FROM {call}"),
+                    format!("SELECT as FROM {call}"),
+                    format!("SELECT is distinct FROM {call}"),
+                    format!("SELECT with fill FROM {call}"),
+                    format!("SELECT * FROM limit, {call}"),
+                    format!("SELECT * FROM t AS where JOIN {call} USING (a)"),
+                    format!("SELECT * FROM (WITH 1 AS a FROM {call} SELECT a)"),
+                    format!("DESCRIBE {call}"),
+                    format!("EXPLAIN SELECT {call}"),
+                ]);
+            }
+            for applied in [
+                format!("APPLY {name}"),
+                format!("apply({name})"),
+                format!("APPLY/**/( {name} )"),
+                format!("APPLY({name}, 'p')"),
+                format!("APPLY {name}('x')"),
+                format!("APPLY({name}('x'), 'p')"),
+                format!("APPLY toString APPLY {name}"),
+                format!("EXCEPT (a) APPLY {name}"),
+                format!("APPLY(x -> {name}(x))"),
+                format!("APPLY((x) -> {name}(x))"),
+            ] {
+                ways.push(format!("SELECT * {applied} FROM t"));
+                ways.push(format!("SELECT COLUMNS('a') {applied} FROM t"));
+            }
+        }
+        ways
+    }
+
+    /// A function that is new on the server is refused, and this fails until someone adds it to
+    /// the lists in `src/capability/clickhouse/functions.rs` or to those above.
     #[tokio::test]
     #[ignore = "requires live DB (scripts/test-live.sh)"]
-    async fn clickhouse_every_telling_function_is_refused_or_reviewed() {
-        let accepted = |sql: String| ReadOnlySql::check(&sql, DatabaseType::ClickHouse).is_ok();
+    async fn clickhouse_every_way_to_reach_a_function_is_checked() {
+        let (mut functions, mut tables) = (functions().await, table_functions().await);
+        assert!(functions.len() > 1500 && tables.len() > 40, "implausibly few functions");
+        functions.retain(|name| !accepts(&format!("SELECT {name}('x')")));
+        assert_eq!(functions, REFUSED_FUNCTIONS);
+        let mut reviewed = tables.clone();
+        reviewed.retain(|name| accepts(&format!("SELECT * FROM {name}('x')")));
+        assert_eq!(reviewed, REVIEWED_TABLE_FUNCTIONS);
+        tables.retain(|name| !reviewed.contains(name));
 
-        let mut tables = names("SELECT name FROM system.table_functions ORDER BY name").await;
-        assert!(tables.len() > 40, "implausibly few table functions: {tables:?}");
-        tables.retain(|name| accepted(format!("SELECT * FROM {name}('x')")));
-        assert_eq!(tables, REVIEWED_TABLE_FUNCTIONS);
+        for way in ways_to_reach("toString") {
+            assert!(accepts(&way), "this way is refused for every function: {way}");
+        }
+        let mut leaks: Vec<_> =
+            functions.iter().chain(&tables).flat_map(|n| ways_to_reach(n)).collect();
+        leaks.retain(|sql| accepts(sql));
+        assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+    }
 
-        let mut functions = names(
-            "SELECT name FROM system.functions WHERE origin = 'System' AND name NOT LIKE 'dictGet%' \
-             AND match(name, '(?i)(file|http|sleep|wait|logtrace|serial|keeper|remote|host|server\
-             |write|store|kill|cert|model|connect|column|evaluat|load|send|exec|^ai[A-Z])') \
-             ORDER BY name",
-        )
-        .await;
-        functions.retain(|name| accepted(format!("SELECT {name}('x')")));
-        assert_eq!(functions, REVIEWED_FUNCTIONS);
+    /// `generateSerialID` needs Keeper, which the test server does not have, so the server's
+    /// complaint about that shows that it evaluated the text.
+    #[tokio::test]
+    #[ignore = "requires live DB (scripts/test-live.sh)"]
+    async fn clickhouse_no_accepted_function_evaluates_its_text() {
+        const EVALUATED: &str = "no Zookeeper configuration";
+        const TEXTS: &[&str] = &[
+            "'x Int8, b UInt64 ALIAS generateSerialID(''x'')'",
+            "'quantile(generateSerialID(''x''))'",
+        ];
+        let read_only = client().with_setting("readonly", "1");
+        let proof =
+            run(&read_only, "SELECT initializeAggregation('quantile(generateSerialID(''x''))', 1)");
+        assert!(proof.await.unwrap_err().contains(EVALUATED));
+
+        let mut statements = Vec::new();
+        for text in TEXTS {
+            for name in functions().await {
+                statements.push(format!("SELECT {name}({text})"));
+                statements.push(format!("SELECT {name}({text}, [1])"));
+                statements.push(format!("SELECT {name}(1, {text})"));
+                statements.push(format!("SELECT {name}({text}, [(1, 1)], [1])"));
+                statements.push(format!("SELECT {name}({text})(1)"));
+            }
+            for name in table_functions().await {
+                statements.push(format!("SELECT b FROM {name}({text})"));
+                statements.push(format!("SELECT b FROM {name}({text}, 1)"));
+                statements.push(format!("SELECT b FROM {name}('default', {text})"));
+                statements.push(format!("SELECT b FROM {name}('JSONEachRow', {text}, '{{}}')"));
+            }
+        }
+        statements.retain(|sql| accepts(sql));
+        assert!(statements.len() > 10_000, "only {} statements", statements.len());
+        let workers = statements.chunks(statements.len() / 8 + 1).map(|part| {
+            let (client, part) = (read_only.clone(), part.to_vec());
+            tokio::spawn(async move {
+                let mut evaluated = Vec::new();
+                for sql in part {
+                    if run(&client, &sql).await.is_err_and(|e| e.contains(EVALUATED)) {
+                        evaluated.push(sql);
+                    }
+                }
+                evaluated
+            })
+        });
+        for worker in workers.collect::<Vec<_>>() {
+            let evaluated = worker.await.unwrap();
+            assert!(evaluated.is_empty(), "{}", evaluated.join("\n"));
+        }
     }
 }

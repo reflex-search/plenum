@@ -21,6 +21,13 @@ pub(super) fn parse_dsn(dsn: &str) -> Result<ConnectionConfig> {
         let (user, password, host, port, database) = network("MySQL", rest, 3306)?;
         Ok(ConnectionConfig::mysql(host, port, user, password, database))
     } else if let Some(rest) = dsn.strip_prefix("clickhouse://") {
+        if rest.contains('?') {
+            return Err(PlenumError::invalid_input(
+                "Invalid ClickHouse DSN: options after '?' are not supported. For TLS use \
+                 --ssl-mode, --ssl-ca, --ssl-cert and --ssl-key, for a time limit --timeout-ms \
+                 (over MCP ssl_mode, ssl_ca and so on), and write a '?' in the password as %3F",
+            ));
+        }
         let (user, password, host, port, database) = network("ClickHouse", rest, 8123)?;
         Ok(ConnectionConfig::clickhouse(host, port, user, password, database))
     } else if let Some(rest) = dsn.strip_prefix("sqlite:") {
@@ -241,6 +248,16 @@ mod tests {
         assert_eq!(cfg.password.as_deref(), Some("hunter2"));
         assert_eq!(cfg.database.as_deref(), Some("logs"));
         assert_eq!(parse_dsn("clickhouse://agent:hunter2@h/logs").unwrap().port, Some(8123));
+    }
+
+    #[test]
+    fn clickhouse_options_are_refused_and_not_dropped() {
+        for options in ["?sslmode=require", "?secure=s3cret", "?s3cret", "?"] {
+            let err = parse_dsn(&format!("clickhouse://agent:hunter2@h/logs{options}"));
+            let message = err.unwrap_err().message();
+            assert!(message.contains("--ssl-mode"), "got: {message}");
+            assert!(!message.contains("s3cret") && !message.contains("hunter2"), "got: {message}");
+        }
     }
 
     #[test]

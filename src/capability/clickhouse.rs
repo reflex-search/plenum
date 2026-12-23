@@ -1,8 +1,10 @@
 //! `ClickHouse` rules.
 
-use super::token::{
-    after, called_names, lex, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token,
-};
+mod functions;
+
+use functions::{AGGREGATE_FUNCTIONS, COMBINATORS, FUNCTIONS};
+
+use super::token::{after, lex, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token};
 
 pub const DIALECTS: &[Dialect] = &[DIALECT];
 
@@ -17,78 +19,37 @@ const DIALECT: Dialect = Dialect {
 
 const WRITE_WORDS: &[&str] = &["INSERT", "UPDATE", "DELETE", "INTO"];
 
-/// The only functions allowed as a table, all of them read-only by the server's own account.
+/// The only functions allowed as a table. Each reads tables, views or numbers.
 ///
-/// `cluster` and `clusterAllReplicas` reach only the clusters in the server's configuration.
-const TABLE_FUNCTIONS: &[&str] = &[
-    "CLUSTER",
-    "CLUSTERALLREPLICAS",
-    "FUZZJSON",
-    "FUZZQUERY",
-    "GENERATERANDOM",
-    "GENERATESERIES",
-    "GENERATE_SERIES",
-    "MERGE",
-    "MERGETREEINDEX",
-    "MERGETREEPROJECTION",
-    "NULL",
-    "NUMBERS",
-    "NUMBERS_MT",
-    "VALUES",
-    "VIEW",
-    "VIEWIFPERMITTED",
-];
+/// `cluster` and `clusterAllReplicas` reach only the clusters in the server's configuration. Those
+/// that take a table's structure as text are missing: it can hold any expression as a default.
+const TABLE_FUNCTIONS: &str = "\
+    cluster clusterAllReplicas generateSeries generate_series merge mergeTreeIndex \
+    mergeTreeProjection numbers numbers_mt view";
 
-/// Refused wherever they are called, also inside an allowed table function.
-///
-/// They reach a file, a program or another server that the statement names, or they wait,
-/// write to the log or Keeper, or read the request's own headers, which hold the password.
-const FORBIDDEN_FUNCTIONS: &[&str] = &[
-    "ARROWFLIGHT",
-    "CATBOOSTEVALUATE",
-    "COSN",
-    "EXECUTABLE",
-    "FILE",
-    "FILECLUSTER",
-    "GCS",
-    "GCSCLUSTER",
-    "GENERATESERIALID",
-    "GETCLIENTHTTPHEADER",
-    "HASCOLUMNINTABLE",
-    "HIVE",
-    "ICEBERG",
-    "ICEBERGAZURE",
-    "ICEBERGAZURECLUSTER",
-    "ICEBERGHDFS",
-    "ICEBERGHDFSCLUSTER",
-    "ICEBERGLOCAL",
-    "ICEBERGLOCALCLUSTER",
-    "ICEBERGS3",
-    "ICEBERGS3CLUSTER",
-    "INPUT",
-    "JDBC",
-    "LOGTRACE",
-    "MONGODB",
-    "MYSQL",
-    "ODBC",
-    "OSS",
-    "POSTGRESQL",
-    "REDIS",
-    "REMOTE",
-    "REMOTESECURE",
-    "S3",
-    "S3CLUSTER",
-    "SLEEP",
-    "SLEEPEACHROW",
-    "SQLITE",
-    "URL",
-    "URLCLUSTER",
-    "YTSAURUS",
-];
+/// These evaluate the parameters of the aggregate function that their first argument names.
+const TAKE_AN_AGGREGATE: &str = "arrayReduce arrayReduceInRanges initializeAggregation";
 
-/// `AI` functions send their arguments to an outside provider.
-const FORBIDDEN_FUNCTION_FAMILIES: &[&str] =
-    &["AI", "AZUREBLOBSTORAGE", "DELTALAKE", "HDFS", "HUDI", "PAIMON"];
+/// Words that a parenthesis may follow without a function being called.
+const KEYWORDS: &str = "\
+    ALL AND ANY APPLY AS BETWEEN BY CASE COLUMNS CUBE DESC DESCRIBE DISTINCT DIV ELSE EXCEPT \
+    FILTER FROM HAVING ILIKE IN INTERPOLATE INTERSECT INTERVAL JOIN LIKE LIMIT MOD NOT OFFSET ON \
+    OR OVER PREWHERE QUALIFY REGEXP REPLACE ROLLUP SELECT SETS STALENESS STEP STRICT TABLE THEN TO \
+    TOP UNION USING WHEN WHERE WITH";
+
+/// The last word of each type name, which arguments may follow.
+const TYPES: &str = "\
+    AGGREGATEFUNCTION ARRAY BFLOAT16 BIGINT BINARY BIT BLOB BOOL BOOLEAN BYTE BYTEA CLOB DATE \
+    DATE32 DATETIME DATETIME32 DATETIME64 DEC DECIMAL DECIMAL128 DECIMAL256 DECIMAL32 DECIMAL64 \
+    DOUBLE PRECISION DYNAMIC ENUM ENUM16 ENUM8 FIXED FIXEDSTRING FLOAT FLOAT32 FLOAT64 GEOMETRY \
+    INET4 INET6 INT INT1 INT128 INT16 INT256 INT32 INT64 INT8 INTEGER INTERVALDAY INTERVALHOUR \
+    INTERVALMICROSECOND INTERVALMILLISECOND INTERVALMINUTE INTERVALMONTH INTERVALNANOSECOND \
+    INTERVALQUARTER INTERVALSECOND INTERVALWEEK INTERVALYEAR IPV4 IPV6 JSON LINESTRING LONGBLOB \
+    LONGTEXT LOWCARDINALITY MAP MEDIUMBLOB MEDIUMINT MEDIUMTEXT MULTILINESTRING MULTIPOLYGON CHAR \
+    VARYING CHARACTER NCHAR OBJECT NESTED NOTHING NULLABLE NUMERIC NVARCHAR POINT POLYGON REAL \
+    RING SET SIGNED SIMPLEAGGREGATEFUNCTION SINGLE SMALLINT UNSIGNED STRING TEXT TIME TIME64 \
+    TIMESTAMP TINYBLOB TINYINT TINYTEXT TUPLE UINT128 UINT16 UINT256 UINT32 UINT64 UINT8 UUID \
+    VARBINARY VARCHAR VARCHAR2 VARIANT YEAR";
 
 const EXPLAIN_KINDS: &[&[&str]] =
     &[&["AST"], &["SYNTAX"], &["QUERY", "TREE"], &["PIPELINE"], &["PLAN"], &["ESTIMATE"]];
@@ -144,22 +105,6 @@ const WORDS_AFTER_A_NAME: &[&str] = &[
     "WITH",
 ];
 
-const WORDS_AFTER_THE_TABLES: &[&str] = &[
-    "SELECT",
-    "PREWHERE",
-    "WHERE",
-    "GROUP",
-    "HAVING",
-    "WINDOW",
-    "QUALIFY",
-    "ORDER",
-    "LIMIT",
-    "OFFSET",
-    "UNION",
-    "EXCEPT",
-    "INTERSECT",
-];
-
 /// A `{name:Type}` placeholder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placeholder {
@@ -175,8 +120,7 @@ pub fn is_read_only(statement: &[Token]) -> bool {
     reads
         && !statement.iter().any(|token| token.is_one_of(WRITE_WORDS))
         && !has_output_or_settings_clause(statement)
-        && !called_names(statement).any(|name| is_forbidden_function(&name))
-        && !reads_from_an_unknown_function(statement)
+        && calls_only_reviewed_functions(statement)
 }
 
 /// The statement after `EXPLAIN`, its kind and its settings.
@@ -221,72 +165,85 @@ fn has_output_or_settings_clause(statement: &[Token]) -> bool {
     })
 }
 
-fn is_forbidden_function(name: &str) -> bool {
-    FORBIDDEN_FUNCTIONS.contains(&name)
-        || FORBIDDEN_FUNCTION_FAMILIES.iter().any(|family| name.starts_with(family))
-}
-
-/// What is known about the innermost open parenthesis.
-#[derive(Clone, Copy, Default)]
-struct Group {
-    is_query: bool,
-    lists_tables: bool,
-}
-
-/// Whether a function stands where a table is expected without being one of [`TABLE_FUNCTIONS`].
-fn reads_from_an_unknown_function(statement: &[Token]) -> bool {
-    let mut outer: Vec<Group> = Vec::new();
-    let mut group = Group { is_query: true, lists_tables: false };
-    let mut expects_table = false;
-    for (index, token) in statement.iter().enumerate() {
-        let (before, rest) = statement.split_at(index);
-        let called = matches!(rest, [_, open, ..] if open.is_symbol("("));
-        if expects_table
-            && called
-            && token.is_name()
-            && !TABLE_FUNCTIONS.contains(&token.folded().as_str())
-        {
+/// Every name before a parenthesis or after `APPLY` must be in a list, wherever it stands: no
+/// guess is needed about where a table, a function or an alias is expected.
+fn calls_only_reviewed_functions(statement: &[Token]) -> bool {
+    statement.iter().enumerate().all(|(index, token)| {
+        let rest = statement.get(index + 1..).unwrap_or_default();
+        if token.is_word("APPLY") && !rest.is_empty() && !applies_a_reviewed_function(rest) {
+            return false;
+        }
+        let [open, arguments @ ..] = rest else { return true };
+        if !open.is_symbol("(") {
             return true;
         }
-        expects_table = false;
-        if token.is_symbol("(") {
-            outer.push(group);
-            group = Group::default();
-        } else if token.is_symbol(")") {
-            group = outer.pop().unwrap_or(group);
-        } else if token.is_symbol(",") {
-            expects_table = group.lists_tables;
+        let name = token.folded();
+        match token.kind {
+            Kind::Word if lists(KEYWORDS, &name) || lists(TYPES, &name) => true,
+            Kind::Word | Kind::QuotedName => {
+                is_function(&name)
+                    || lists(TABLE_FUNCTIONS, &name)
+                    || takes_a_reviewed_text(&name, arguments)
+            }
+            Kind::Text => false,
+            _ => !token.is_symbol("}"),
         }
-        if matches!(before, [.., last] if last.is_word("AS") || last.is_symbol(".")) {
-            continue;
+    })
+}
+
+/// `* APPLY f`, `* APPLY(f(0.5), 'prefix')` and `* APPLY(x -> f(x))`, whose `f(x)` is a call like
+/// any other. Before a comma or `)`, `apply` is a name.
+fn applies_a_reviewed_function(rest: &[Token]) -> bool {
+    let rest = match rest {
+        [open, rest @ ..] if open.is_symbol("(") => rest,
+        _ => rest,
+    };
+    match rest {
+        [_, dash, arrow, ..] if dash.is_symbol("-") && arrow.is_symbol(">") => true,
+        [open, _, close, dash, arrow, ..]
+            if open.is_symbol("(")
+                && close.is_symbol(")")
+                && dash.is_symbol("-")
+                && arrow.is_symbol(">") =>
+        {
+            true
         }
-        if token.is_one_of(WORDS_AFTER_THE_TABLES) {
-            group.is_query |= token.is_word("SELECT");
-            group.lists_tables = false;
-        } else if token.is_word("FROM") && !is_from_of_an_expression(before) {
-            group.is_query |= matches!(before, [.., last] if last.is_symbol("("));
-            group.lists_tables = group.is_query;
-            expects_table = group.is_query;
-        } else if token.is_word("JOIN") {
-            group.lists_tables =
-                !ends_with(before, &["ARRAY"]) || ends_with(before, &["AS", "ARRAY"]);
-            expects_table = group.lists_tables;
-        } else if index == 0 && token.is_one_of(&["DESCRIBE", "DESC"]) || token.is_word("TABLE") {
-            expects_table = true;
+        [name, ..] => {
+            name.is_name() && is_function(&name.folded())
+                || name.is_symbol(",")
+                || name.is_symbol(")")
         }
+        [] => false,
     }
-    false
 }
 
-/// `IS DISTINCT FROM x` and `WITH FILL FROM x` compare or count, they name no table.
-fn is_from_of_an_expression(before: &[Token]) -> bool {
-    let words = [["IS", "DISTINCT"], ["NOT", "DISTINCT"], ["WITH", "FILL"]];
-    words.iter().any(|words| ends_with(before, words))
+fn lists(names: &str, name: &str) -> bool {
+    names.split_ascii_whitespace().any(|known| known.eq_ignore_ascii_case(name))
 }
 
-fn ends_with(tokens: &[Token], words: &[&str]) -> bool {
-    let start = tokens.len().saturating_sub(words.len());
-    tokens.get(start..).is_some_and(|tail| matches!(after(tail, words), Some([])))
+fn is_function(name: &str) -> bool {
+    lists(FUNCTIONS, name) || {
+        let mut base = name.to_string();
+        while !lists(AGGREGATE_FUNCTIONS, &base) {
+            let shorter = COMBINATORS
+                .split_ascii_whitespace()
+                .find_map(|suffix| base.strip_suffix(&suffix.to_uppercase()));
+            let Some(shorter) = shorter else { return false };
+            base = shorter.to_string();
+        }
+        true
+    }
+}
+
+/// `format` is also a table function whose second argument is a structure, but no format has a
+/// brace in its name. An aggregate function without parameters has nothing to evaluate.
+fn takes_a_reviewed_text(name: &str, arguments: &[Token]) -> bool {
+    let [text, comma, ..] = arguments else { return false };
+    let is_plain = |text: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.kind == Kind::Text
+        && comma.is_symbol(",")
+        && (name == "FORMAT" && text.text.contains('{')
+            || lists(TAKE_AN_AGGREGATE, name) && is_plain(text.text.trim_matches('\'')))
 }
 
 /// The distinct placeholders, in the order in which their names first appear.

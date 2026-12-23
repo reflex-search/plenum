@@ -418,7 +418,7 @@ fn clickhouse_reading_statements_run() {
         "EXPLAIN QUERY TREE run_passes = 1 SELECT 1",
         "EXPLAIN indexes = 1 SELECT * FROM customers",
         "WITH RECURSIVE t AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT n FROM t",
-        "SELECT * FROM numbers(1) AS a, values('a Int8', 1) AS b, view(SELECT 1) AS c",
+        "SELECT * FROM numbers(1) AS a, view(SELECT 1) AS c",
         "SELECT 1; -- done",
         "SELECT customer_id, sum(total) FROM orders GROUP BY customer_id WITH ROLLUP",
     ] {
