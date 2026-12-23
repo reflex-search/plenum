@@ -304,7 +304,7 @@ fn a_value_that_the_server_would_change_to_make_it_fit_is_refused() {
         ("Point", json!("(1, 2)")),
         ("Nested(a INT)", json!([])),
     ] {
-        let message = bind(data_type, value.clone()).unwrap_err().message();
+        let message = bind(data_type, value).unwrap_err().message();
         assert!(message.contains(&format!("{{p:{data_type}}}")), "{message}");
         assert!(message.contains("Parameter 1 cannot be bound"), "{message}");
     }

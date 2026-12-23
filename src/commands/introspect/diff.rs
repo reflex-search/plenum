@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].columns_added.len(), 1);
         assert_eq!(changed[0].columns_added[0].name, "email");
-        assert!(changed[0].columns_removed.is_empty());
+        assert_eq!(changed[0].columns_removed.len(), 0);
     }
 
     #[test]
