@@ -4,73 +4,23 @@ use std::collections::BTreeMap;
 
 use crate::engine::{
     ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, IntrospectOperation,
-    IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableFields, TableInfo, ViewDiff,
-    ViewInfo,
+    IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableInfo, ViewDiff, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
-async fn gather_tables(
+async fn describe(
     config: &ConnectionConfig,
     database: Option<&str>,
     schema: Option<&str>,
-) -> Result<Vec<TableInfo>> {
-    let list =
-        crate::engine::introspect(config, &IntrospectOperation::ListTables, database, schema)
-            .await?;
-    let IntrospectResult::TableList { tables: names } = list else {
-        return Err(PlenumError::engine_error(
+) -> Result<(Vec<TableInfo>, Vec<ViewInfo>)> {
+    let operation = IntrospectOperation::DescribeSchema;
+    match crate::engine::introspect(config, &operation, database, schema).await? {
+        IntrospectResult::SchemaDetails { tables, views } => Ok((tables, views)),
+        _ => Err(PlenumError::engine_error(
             config.engine.as_str(),
-            "ListTables returned unexpected result type",
-        ));
-    };
-
-    let mut tables = Vec::with_capacity(names.len());
-    for name in names {
-        let op =
-            IntrospectOperation::TableDetails { name: name.clone(), fields: TableFields::all() };
-        let detail = crate::engine::introspect(config, &op, database, schema).await?;
-        match detail {
-            IntrospectResult::TableDetails { table } => tables.push(table),
-            _ => {
-                return Err(PlenumError::engine_error(
-                    config.engine.as_str(),
-                    "TableDetails returned unexpected result type",
-                ))
-            }
-        }
+            "DescribeSchema returned unexpected result type",
+        )),
     }
-    Ok(tables)
-}
-
-async fn gather_views(
-    config: &ConnectionConfig,
-    database: Option<&str>,
-    schema: Option<&str>,
-) -> Result<Vec<ViewInfo>> {
-    let list = crate::engine::introspect(config, &IntrospectOperation::ListViews, database, schema)
-        .await?;
-    let IntrospectResult::ViewList { views: names } = list else {
-        return Err(PlenumError::engine_error(
-            config.engine.as_str(),
-            "ListViews returned unexpected result type",
-        ));
-    };
-
-    let mut views = Vec::with_capacity(names.len());
-    for name in names {
-        let op = IntrospectOperation::ViewDetails { name: name.clone() };
-        let detail = crate::engine::introspect(config, &op, database, schema).await?;
-        match detail {
-            IntrospectResult::ViewDetails { view } => views.push(view),
-            _ => {
-                return Err(PlenumError::engine_error(
-                    config.engine.as_str(),
-                    "ViewDetails returned unexpected result type",
-                ))
-            }
-        }
-    }
-    Ok(views)
 }
 
 /// "Added" means present in `target` but not `base`. Every array is sorted by name.
@@ -80,10 +30,8 @@ pub(super) async fn compute_schema_diff(
     database: Option<&str>,
     schema: Option<&str>,
 ) -> Result<SchemaDiff> {
-    let base_tables = gather_tables(base, database, schema).await?;
-    let base_views = gather_views(base, database, schema).await?;
-    let target_tables = gather_tables(target, database, schema).await?;
-    let target_views = gather_views(target, database, schema).await?;
+    let (base_tables, base_views) = describe(base, database, schema).await?;
+    let (target_tables, target_views) = describe(target, database, schema).await?;
 
     let (tables_added, tables_removed, tables_changed) = diff_tables(&base_tables, &target_tables);
     let (views_added, views_removed, views_changed) = diff_views(&base_views, &target_views);
@@ -148,6 +96,9 @@ fn table_diff_is_nonempty(d: &TableDiff) -> bool {
         || !d.indexes_removed.is_empty()
         || !d.foreign_keys_added.is_empty()
         || !d.foreign_keys_removed.is_empty()
+        || !d.check_constraints_added.is_empty()
+        || !d.check_constraints_removed.is_empty()
+        || d.incomplete
 }
 
 fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
@@ -159,6 +110,8 @@ fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
         added_and_removed(&base.indexes, &target.indexes, |index| &index.name);
     let (foreign_keys_added, foreign_keys_removed) =
         added_and_removed(&base.foreign_keys, &target.foreign_keys, |key| &key.name);
+    let (check_constraints_added, check_constraints_removed) =
+        added_and_removed(&base.check_constraints, &target.check_constraints, |check| &check.name);
 
     TableDiff {
         name: base.name.clone(),
@@ -170,6 +123,9 @@ fn diff_single_table(base: &TableInfo, target: &TableInfo) -> TableDiff {
         indexes_removed,
         foreign_keys_added,
         foreign_keys_removed,
+        check_constraints_added,
+        check_constraints_removed,
+        incomplete: base.incomplete || target.incomplete,
     }
 }
 
@@ -197,15 +153,11 @@ fn diff_columns(
         .iter()
         .filter_map(|(name, base_c)| {
             target_map.get(name).and_then(|target_c| {
-                if column_changed(base_c, target_c) {
-                    Some(ColumnChange {
-                        name: (*name).to_string(),
-                        from: (*base_c).clone(),
-                        to: (*target_c).clone(),
-                    })
-                } else {
-                    None
-                }
+                (base_c != target_c).then(|| ColumnChange {
+                    name: (*name).to_string(),
+                    from: (*base_c).clone(),
+                    to: (*target_c).clone(),
+                })
             })
         })
         .collect();
@@ -215,13 +167,6 @@ fn diff_columns(
     changed.sort_by(|a, b| a.name.cmp(&b.name));
 
     (added, removed, changed)
-}
-
-fn column_changed(a: &ColumnInfo, b: &ColumnInfo) -> bool {
-    a.data_type != b.data_type
-        || a.nullable != b.nullable
-        || a.default != b.default
-        || a.comment != b.comment
 }
 
 fn diff_primary_key(
@@ -292,6 +237,8 @@ fn diff_views(base: &[ViewInfo], target: &[ViewInfo]) -> (Vec<String>, Vec<Strin
 
 fn view_diff_is_nonempty(d: &ViewDiff) -> bool {
     d.definition_changed.is_some()
+        || d.materialized_changed.is_some()
+        || d.incomplete
         || !d.columns_added.is_empty()
         || !d.columns_removed.is_empty()
         || !d.columns_changed.is_empty()
@@ -310,23 +257,28 @@ fn diff_single_view(base: &ViewInfo, target: &ViewInfo) -> ViewDiff {
     ViewDiff {
         name: base.name.clone(),
         definition_changed,
+        materialized_changed: (base.materialized != target.materialized)
+            .then_some(target.materialized),
         columns_added,
         columns_removed,
         columns_changed,
+        incomplete: base.incomplete || target.incomplete,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{ColumnInfo, ForeignKeyInfo, IndexInfo, TableInfo, ViewInfo};
+    use crate::engine::{CheckConstraintInfo, ForeignKeyInfo, IndexInfo};
 
     fn make_col(name: &str, data_type: &str, nullable: bool) -> ColumnInfo {
         ColumnInfo {
             name: name.to_string(),
             data_type: data_type.to_string(),
+            enum_values: None,
             nullable,
             default: None,
+            generated: None,
             comment: None,
         }
     }
@@ -339,8 +291,10 @@ mod tests {
             primary_key: None,
             foreign_keys: vec![],
             indexes: vec![],
+            check_constraints: vec![],
             comment: None,
             row_estimate: None,
+            incomplete: false,
         }
     }
 
@@ -349,7 +303,9 @@ mod tests {
             name: name.to_string(),
             schema: None,
             definition: definition.map(str::to_string),
+            materialized: false,
             columns: cols,
+            incomplete: false,
         }
     }
 
@@ -418,7 +374,7 @@ mod tests {
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].columns_added.len(), 1);
         assert_eq!(changed[0].columns_added[0].name, "email");
-        assert!(changed[0].columns_removed.is_empty());
+        assert_eq!(changed[0].columns_removed.len(), 0);
     }
 
     #[test]
@@ -465,6 +421,8 @@ mod tests {
             name: "idx_email".to_string(),
             columns: vec!["email".to_string()],
             unique: true,
+            partial: false,
+            invalid: false,
         };
         let base = vec![make_table("users", vec![make_col("id", "int", false)])];
         let mut target_t = make_table("users", vec![make_col("id", "int", false)]);
@@ -481,6 +439,7 @@ mod tests {
         let fk = ForeignKeyInfo {
             name: "fk_user".to_string(),
             columns: vec!["user_id".to_string()],
+            referenced_schema: None,
             referenced_table: "users".to_string(),
             referenced_columns: vec!["id".to_string()],
         };
@@ -559,16 +518,21 @@ mod tests {
 
     fn index(columns: &[&str], unique: bool) -> IndexInfo {
         let columns = columns.iter().map(ToString::to_string).collect();
-        IndexInfo { name: "i".to_string(), columns, unique }
+        IndexInfo { name: "i".to_string(), columns, unique, partial: false, invalid: false }
     }
 
     fn foreign_key(referenced_table: &str) -> ForeignKeyInfo {
         ForeignKeyInfo {
             name: "f".to_string(),
             columns: vec!["a".to_string()],
+            referenced_schema: None,
             referenced_table: referenced_table.to_string(),
             referenced_columns: vec!["id".to_string()],
         }
+    }
+
+    fn check(expression: &str) -> CheckConstraintInfo {
+        CheckConstraintInfo { name: "c".to_string(), expression: expression.to_string() }
     }
 
     #[test]
@@ -577,6 +541,7 @@ mod tests {
             primary_key: Some(vec!["a".to_string()]),
             foreign_keys: vec![foreign_key("x")],
             indexes: vec![index(&["a"], false)],
+            check_constraints: vec![check("a > 0")],
             ..make_table("t", vec![make_col("a", "int", false)])
         };
         let column = |change: fn(&mut ColumnInfo)| {
@@ -592,10 +557,23 @@ mod tests {
             column(|a| a.nullable = true),
             column(|a| a.default = Some("0".to_string())),
             column(|a| a.comment = Some("note".to_string())),
+            column(|a| a.enum_values = Some(vec!["x".to_string()])),
+            column(|a| a.generated = Some("1".to_string())),
             TableInfo { primary_key: None, ..base.clone() },
             TableInfo { indexes: vec![], ..base.clone() },
             TableInfo { indexes: vec![index(&["b"], false)], ..base.clone() },
             TableInfo { indexes: vec![index(&["a"], true)], ..base.clone() },
+            TableInfo {
+                indexes: vec![IndexInfo { partial: true, ..index(&["a"], false) }],
+                ..base.clone()
+            },
+            TableInfo {
+                indexes: vec![IndexInfo { invalid: true, ..index(&["a"], false) }],
+                ..base.clone()
+            },
+            TableInfo { incomplete: true, ..base.clone() },
+            TableInfo { check_constraints: vec![], ..base.clone() },
+            TableInfo { check_constraints: vec![check("a > 1")], ..base.clone() },
             TableInfo { foreign_keys: vec![], ..base.clone() },
             TableInfo { foreign_keys: vec![foreign_key("y")], ..base.clone() },
         ] {
@@ -603,6 +581,7 @@ mod tests {
                 let (_, _, changed) =
                     diff_tables(std::slice::from_ref(from), std::slice::from_ref(to));
                 assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+                assert_eq!(changed[0].incomplete, from.incomplete || to.incomplete);
             }
         }
     }
@@ -617,6 +596,14 @@ mod tests {
     }
 
     #[test]
+    fn a_view_that_becomes_materialized_says_so() {
+        let plain = make_view("v", None, vec![]);
+        let stored = ViewInfo { materialized: true, ..plain.clone() };
+        assert_eq!(diff_single_view(&plain, &stored).materialized_changed, Some(true));
+        assert_eq!(diff_single_view(&stored, &plain).materialized_changed, Some(false));
+    }
+
+    #[test]
     fn every_single_difference_marks_a_view_as_changed() {
         let a = make_col("a", "int", false);
         let base = make_view("v", Some("SELECT 1"), vec![a.clone()]);
@@ -624,11 +611,16 @@ mod tests {
             make_view("v", Some("SELECT 2"), vec![a.clone()]),
             make_view("v", Some("SELECT 1"), vec![a, make_col("b", "int", false)]),
             make_view("v", Some("SELECT 1"), vec![]),
+            ViewInfo { materialized: true, ..base.clone() },
+            ViewInfo { incomplete: true, ..base.clone() },
             make_view("v", Some("SELECT 1"), vec![make_col("a", "text", false)]),
         ] {
-            let (_, _, changed) =
-                diff_views(std::slice::from_ref(&base), std::slice::from_ref(&target));
-            assert_eq!(changed.len(), 1, "{target:?}");
+            for (from, to) in [(&base, &target), (&target, &base)] {
+                let (_, _, changed) =
+                    diff_views(std::slice::from_ref(from), std::slice::from_ref(to));
+                assert_eq!(changed.len(), 1, "{from:?} -> {to:?}");
+                assert_eq!(changed[0].incomplete, from.incomplete || to.incomplete);
+            }
         }
     }
 }

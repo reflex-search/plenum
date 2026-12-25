@@ -19,10 +19,10 @@ Plenum is exposed via a local MCP (Model Context Protocol) server, making it sea
 ## Key Features
 
 - **Agent-First Design**: JSON-only output, no interactive UX, deterministic behavior
-- **Vendor-Specific SQL**: No query abstraction layer - PostgreSQL SQL ≠ MySQL SQL ≠ SQLite SQL ≠ DuckDB SQL
+- **Vendor-Specific SQL**: No query abstraction layer - PostgreSQL SQL ≠ MySQL SQL ≠ SQLite SQL ≠ DuckDB SQL ≠ ClickHouse SQL
 - **Strictly Read-Only**: SQL that could write is refused, with no flag to allow it. Use it with a [database user that cannot write](SECURITY.md)
 - **Stateless Execution**: No persistent connections, no caching, no implicit state
-- **Four Database Engines**: PostgreSQL, MySQL, SQLite, and DuckDB support (first-class, equally constrained)
+- **Five Database Engines**: PostgreSQL, MySQL, SQLite, DuckDB, and ClickHouse support (first-class, equally constrained)
 
 ## Installation
 
@@ -119,23 +119,23 @@ Manage database connection configurations (interactive or non-interactive).
 | `--list` | — | List saved connections for the project as JSON (no secrets emitted) |
 | `--name <NAME>` | `"default"` | Connection name |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
-| `--engine <ENGINE>` | — | Database engine: `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `--host <HOST>` | — | Hostname (postgres/mysql) |
-| `--port <PORT>` | — | Port (postgres/mysql) |
-| `--user <USER>` | — | Username (postgres/mysql) |
-| `--password <PASSWORD>` | — | Password (postgres/mysql; visible in process list — prefer `--password-env`) |
+| `--engine <ENGINE>` | — | Database engine: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
+| `--host <HOST>` | — | Hostname (postgres/mysql/clickhouse) |
+| `--port <PORT>` | — | Port (postgres/mysql/clickhouse) |
+| `--user <USER>` | — | Username (postgres/mysql/clickhouse) |
+| `--password <PASSWORD>` | — | Password (postgres/mysql/clickhouse; visible in process list — prefer `--password-env`) |
 | `--password-env <VAR>` | — | Name of an environment variable whose value is the password |
 | `--password-command <CMD>` | — | Shell command (`sh -c`) whose stdout is used as the password at connection time |
 | `--keychain-service <SVC>` | — | OS keychain service name (pair with `--keychain-account`) |
 | `--keychain-account <ACCT>` | — | OS keychain account name (pair with `--keychain-service`) |
-| `--database <DATABASE>` | — | Database name (postgres/mysql) |
+| `--database <DATABASE>` | — | Database name (postgres/mysql/clickhouse) |
 | `--file <FILE>` | — | SQLite/DuckDB file path |
 | `--save <LOCATION>` | — | Save location: `local` (`.plenum/config.json`) or `global` (`~/.config/plenum/connections.json`) |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql) |
-| `--ssl-ca <PATH>` | — | PEM CA certificate for TLS verification (required for `verify-ca`/`verify-full`) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse). On MySQL `verify-ca` also checks the host name, because of a bug in the driver |
+| `--ssl-ca <PATH>` | — | PEM file with one or more CA certificates (required for `verify-ca`/`verify-full`). Only these are trusted, not the system's |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
-| `--test` | — | Test connection liveness and return server metadata without saving config |
+| `--test` | — | Test connection liveness and return server metadata, including whether the database user could write, without saving config |
 
 #### Examples
 
@@ -169,10 +169,23 @@ plenum connect --name dev --engine sqlite --file ./dev.db --save local
 # Save a DuckDB connection
 plenum connect --name analytics --engine duckdb --file ./analytics.duckdb --save local
 
+# Save a ClickHouse connection (its HTTP port, here with TLS)
+plenum connect --name events --engine clickhouse --host ch.example.com \
+  --port 8443 --user readonly --password-env CH_PASSWORD --database logs \
+  --ssl-mode verify-full --ssl-ca /etc/ssl/certs/ca.pem --save local
+
 # Test a connection without saving
 plenum connect --engine postgres --host localhost --user dev \
   --password-env DEV_DB_PASSWORD --database mydb --test
 ```
+
+A test reports whether the database user could write if it did not go through Plenum:
+
+```json
+"write_access": { "can_write": true, "reasons": ["CREATE on schema public", "INSERT on public.orders"] }
+```
+
+`can_write` is `true` when the user holds any right to change data, schema or the server, `false` when every right that is checked is absent, and `null` when it cannot be determined; `reasons` then says why. The list is sorted and holds at most 20 entries, followed by `and N more`. For SQLite and DuckDB it reports whether the process can open the file for writing. Nothing is refused because of this report. [SECURITY.md](SECURITY.md#use-a-database-user-that-cannot-write) says what to do about it and what it leaves out.
 
 Connection configurations are stored:
 - **Local**: `.plenum/config.json` (team-shareable, per-project)
@@ -218,10 +231,10 @@ Inspect database schema and return structured JSON.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://`, `sqlite:`, `duckdb:` |
+| `--dsn <DSN>` | — | One-off connection URL. Cannot be combined with `--name` or any connection flag except TLS. Accepted schemes: `postgres://`, `postgresql://`, `mysql://` (these three apply `?sslmode=` with a value of `--ssl-mode`, refuse other TLS options and ignore the rest), `clickhouse://` (the HTTP interface, port 8123 by default; add `--ssl-mode` for HTTPS; options after `?` are refused), `sqlite:`, `duckdb:` |
 | `--name <NAME>` | the project's default | Saved connection. An unknown name is an error |
 | `--project-path <PATH>` | current directory | Project path for connection lookup |
-| `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, or `duckdb` |
+| `--engine <ENGINE>` | — | Engine override: `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
 | `--host <HOST>` | — | Host override. Needs a password flag too: a saved password is never sent to another server |
 | `--port <PORT>` | — | Port override. Needs a password flag too |
 | `--user <USER>` | — | Username override |
@@ -229,8 +242,8 @@ Inspect database schema and return structured JSON.
 | `--password-env <VAR>`, `--password-command <CMD>`, `--keychain-service` with `--keychain-account` | — | Password by reference, as in `connect` |
 | `--database <DATABASE>` | — | Database override |
 | `--file <FILE>` | — | SQLite/DuckDB file override |
-| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql) |
-| `--ssl-ca <PATH>` | — | PEM CA certificate (required for `verify-ca`/`verify-full`) |
+| `--ssl-mode <MODE>` | — | TLS/SSL mode: `disable`, `require`, `verify-ca`, or `verify-full` (postgres/mysql/clickhouse). On MySQL `verify-ca` also checks the host name, because of a bug in the driver |
+| `--ssl-ca <PATH>` | — | PEM file with one or more CA certificates (required for `verify-ca`/`verify-full`). Only these are trusted, not the system's |
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (pair with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (pair with `--ssl-cert`) |
 
@@ -242,14 +255,15 @@ Give exactly one operation.
 |------|---------|-------------|
 | `--list-databases` | — | List all databases (requires a wildcard/no-database connection) |
 | `--list-schemas` | — | List all schemas (PostgreSQL/DuckDB) |
-| `--list-tables` | — | List all table names |
-| `--list-views` | — | List all view names |
+| `--list-tables` | — | List all table names. On PostgreSQL that includes partitioned tables, their partitions and foreign tables |
+| `--list-views` | — | List all view names, materialized views included |
 | `--list-indexes [TABLE]` | — | List all indexes, optionally filtered to a single table |
+| `--describe-schema` | — | Return full details for every table and view of the schema in one call, view definitions included. The output can be large: list the names first when you do not know the schema |
 | `--table <TABLE>` | — | Return full details for a specific table |
 | `--view <VIEW>` | — | Return details for a specific view |
 | `--target-database <DB>` | — | Switch to a different database before introspecting |
-| `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB) |
-| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys) |
+| `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB/ClickHouse) |
+| `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys, check constraints, view definitions) |
 | `--diff-against-project-path <PATH>` | current project | Project path for the `--diff-against` connection (for cross-project comparison) |
 
 #### Detail flags (apply when using `--table`)
@@ -260,6 +274,22 @@ Give exactly one operation.
 | `--primary-key <true\|false>` | `true` | Include primary key details |
 | `--foreign-keys <true\|false>` | `true` | Include foreign key details |
 | `--indexes <true\|false>` | `true` | Include index details |
+| `--check-constraints <true\|false>` | `true` | Include check constraints |
+
+Each column has the engine's own full type in `data_type`, such as `character varying(255)` or `int unsigned`. `enum_values` and `generated` appear only on enum and generated columns.
+
+Introspecting PostgreSQL needs version 12 or newer. What an engine does not tell is not guessed:
+
+- SQLite and DuckDB store no name for some constraints. Plenum then makes one up from the table name, such as `check_users_0`.
+- An index part that is an expression is listed as its text. SQLite's is the text of `CREATE INDEX`, so it can end in `COLLATE` or `DESC`.
+- `partial` marks an index that covers only some rows, so its `unique` holds only for those.
+- A MySQL index on the start of a column is listed with its length, as `code(10)`.
+- MySQL check constraints that are `NOT ENFORCED` are left out. Servers without check constraints report none.
+- ClickHouse has no unique indexes or foreign keys. The listed indexes are its data-skipping indexes, and `ASSUME` constraints are left out because the server does not check them. `EPHEMERAL` columns are left out too, because no query can read them. A table or view with columns that the user may not read is marked `incomplete`; its key, indexes and checks are still whole.
+- MySQL gives no view definition to a user without the `SHOW VIEW` privilege.
+- MySQL hides columns from a user with rights to only some of them. The table or view is then marked `incomplete`: columns, keys, indexes and checks can be missing, but a listed key is whole. Foreign keys are left out. In a diff, `incomplete` means that a difference may only be a missing right. `INVISIBLE` columns that the user may not read are not noticed.
+- PostgreSQL lists every column of a table that the role has any right to, also those it may not read.
+- `invalid` marks a PostgreSQL index that failed to build or is still being built. It guarantees nothing, so its `unique` is false.
 
 #### Examples
 
@@ -288,7 +318,10 @@ plenum introspect --name prod --list-views
 # List indexes for a specific table
 plenum introspect --name prod --list-indexes users
 
-# Get full details for a table (columns, PKs, FKs, indexes)
+# Get full details for every table and view in one call
+plenum introspect --name prod --describe-schema
+
+# Get full details for a table (columns, PKs, FKs, indexes, checks)
 plenum introspect --name prod --table users
 
 # Get table details without indexes
@@ -331,7 +364,7 @@ plenum query --name prod --sql "
 " --max-rows 50
 ```
 
-Useful flags: `--param` binds one value to the next placeholder (repeat it), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
 
 **Read-Only Enforcement:**
 - ✅ SELECT queries are permitted
@@ -440,6 +473,37 @@ plenum mcp --project-path /abs/path/to/project --name prod  # pin to a named con
 plenum mcp --dsn-env DATABASE_URL                        # read DSN from a named env var
 ```
 
+### Recommended for agents: one locked connection with ceilings
+
+```json
+{
+  "mcpServers": {
+    "plenum": {
+      "command": "plenum",
+      "args": [
+        "mcp", "--project-path", "/abs/path/to/your/project", "--name", "dev", "--locked",
+        "--max-rows", "1000", "--max-bytes", "200000", "--timeout-ms", "30000"
+      ]
+    }
+  }
+}
+```
+
+Without `--locked`, the binding is only a default: a tool call can name another connection, server or file. With it, the agent can use only the bound connection.
+
+| Flag | Effect |
+|------|--------|
+| `--locked` | Every argument that chooses, describes or saves a connection fails with `CAPABILITY_VIOLATION` and is absent from the tool schemas. `connect` only tests the bound connection. Needs `--project-path` with `--name`, or `--dsn-env`. `target_database` stays available only if the bound connection's database is `*`. DuckDB opens with no access to other files or URLs. |
+| `--max-rows N` | A `query` call that omits `max_rows` gets `N`. One that asks for more fails with `INVALID_INPUT`. |
+| `--max-bytes N` | The same for `max_bytes`. |
+| `--timeout-ms N` | The same for `timeout_ms`. |
+
+The ceilings work with or without `--locked`. [SECURITY.md](SECURITY.md#what---locked-does-not-stop) states what the lock does not stop. In short: if the agent can edit the project's files, use `--dsn-env`, because a config file it can edit can redirect the connection.
+
+The server speaks MCP `2026-07-28`, and the older `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05` for clients that send `initialize`.
+
+If the flags do not fit together, the server does not start and prints a JSON error envelope on stderr.
+
 ### cwd-Coupling Warning
 
 When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connection resolution falls back to the server process's working directory. MCP clients (Claude Desktop, editors, daemons) launch `plenum mcp` from arbitrary directories — often not your project root. The result is a failed resolution, not a wrong connection: the tool call fails with a structured error that names the missing flag to add.
@@ -461,9 +525,9 @@ When `plenum mcp` is started **without** `--project-path` or `--dsn-env`, connec
 
 ### MCP tools
 
-Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and take precedence over the binding set at server start. An unknown argument is an error.
+Each CLI command maps to one MCP tool. Tool-call arguments mirror the CLI flags and, unless the server is `--locked`, take precedence over the binding set at server start. An unknown argument is an error.
 
-A failed call returns JSON-RPC error `-32603` with Plenum's code in `error.data.code`, for example `CAPABILITY_VIOLATION`.
+A failed call returns a tool result with `isError: true`. Its text is JSON with Plenum's `code` and `message`, for example `{"code": "CAPABILITY_VIOLATION", "message": "..."}`. JSON-RPC errors are only for malformed requests, unknown methods and unknown tools.
 
 #### `connect` tool
 
@@ -471,8 +535,8 @@ Validates and persists a database connection **by credential reference**. Inline
 
 | Field | Description |
 |-------|-------------|
-| `engine` | `postgres`, `mysql`, `sqlite`, or `duckdb` |
-| `host`, `port`, `user`, `database` | Server coordinates (postgres/mysql) |
+| `engine` | `postgres`, `mysql`, `sqlite`, `duckdb`, or `clickhouse` |
+| `host`, `port`, `user`, `database` | Server coordinates (postgres/mysql/clickhouse) |
 | `file` | File path (sqlite/duckdb) |
 | `password_env` | Name of env var holding the password |
 | `keychain_service` + `keychain_account` | OS keychain lookup pair (both required together) |
@@ -481,6 +545,8 @@ Validates and persists a database connection **by credential reference**. Inline
 | `name` | Connection name (defaults to `"default"`) |
 
 At most one credential-reference source (`password_env` or the keychain pair) may be supplied per call.
+
+Without `save`, the tool tests the connection and returns the same data as `plenum connect --test`, including `write_access`.
 
 `password_command` is rejected on every MCP tool because it executes a shell command. Accepting it from tool arguments would let an agent run arbitrary commands on the host. Use `--password-command` from the CLI (`plenum connect`) instead — a human types it there.
 
@@ -531,6 +597,7 @@ Plenum uses native, engine-specific drivers (NOT sqlx):
 - **MySQL**: `mysql_async`
 - **SQLite**: `rusqlite`
 - **DuckDB**: `duckdb`
+- **ClickHouse**: `clickhouse`
 
 This ensures maximum isolation between engines and preserves vendor-specific behavior.
 

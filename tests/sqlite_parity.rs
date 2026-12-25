@@ -1063,14 +1063,140 @@ async fn foreign_keys_are_listed_in_constraint_order() {
     cleanup(&path);
 }
 
+/// `UNIQUE (a, lower(b))` without its second part would say that `a` alone is unique.
 #[tokio::test]
-async fn expression_index_lists_only_its_named_columns() {
+async fn expression_index_lists_each_part_in_its_position() {
     let (path, config) = seeded_db(
         "expr_index",
-        "CREATE TABLE t (a TEXT, b TEXT); CREATE INDEX ix ON t(lower(a), b);",
+        "CREATE TABLE \"t (x, y)\" (a TEXT, b TEXT);
+         CREATE UNIQUE INDEX \"ix (a)\" ON \"t (x, y)\" -- ON t (none)
+             (a DESC, coalesce(b, ',)') COLLATE NOCASE, b, (a || b)) WHERE lower(b) <> 'x, (y';",
     );
-    assert_eq!(table_details(&config, "t").await.indexes[0].columns, ["b"]);
-    assert_eq!(list_indexes(&config, None).await[0].columns, ["b"]);
+    let expected = ["a", "coalesce(b, ',)') COLLATE NOCASE", "b", "(a || b)"];
+    let index = &table_details(&config, "t (x, y)").await.indexes[0];
+    assert_eq!(index.columns, expected);
+    assert!(index.unique && index.partial);
+    assert_eq!(list_indexes(&config, None).await[0].columns, expected);
+    cleanup(&path);
+}
+
+/// A view left behind by a dropped table has no columns to report. Leaving it out would hide it.
+#[tokio::test]
+async fn describe_schema_names_the_view_it_cannot_describe() {
+    let (path, config) = seeded_db(
+        "broken_view",
+        "CREATE TABLE kept (a INTEGER); CREATE TABLE gone (a INTEGER);
+         CREATE VIEW v_fine AS SELECT a FROM kept; CREATE VIEW v_broken AS SELECT a FROM gone;
+         DROP TABLE gone;",
+    );
+    for operation in [
+        IntrospectOperation::DescribeSchema,
+        IntrospectOperation::ViewDetails { name: "v_broken".to_string() },
+    ] {
+        let result = SqliteEngine::introspect(&config, &operation, None, None).await;
+        let error = result.expect_err("the view cannot be described");
+        assert_eq!(error.error_code(), "ENGINE_ERROR");
+        let message = error.message();
+        assert!(message.contains("'v_broken'") && message.contains("main.gone"), "{message}");
+    }
+    let IntrospectResult::ViewList { views } =
+        SqliteEngine::introspect(&config, &IntrospectOperation::ListViews, None, None)
+            .await
+            .expect("ListViews")
+    else {
+        panic!("Expected ViewList variant");
+    };
+    assert_eq!(views, ["v_broken", "v_fine"]);
+    cleanup(&path);
+}
+
+/// `pragma_table_info` leaves generated columns out, and no pragma reports a check.
+#[tokio::test]
+async fn checks_and_generated_columns_are_read_from_the_table_text() {
+    let (path, config) = seeded_db(
+        "definition",
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, a INT DEFAULT 1 CHECK (a > 0),
+             b INT AS (a * 2) STORED, c TEXT GENERATED ALWAYS AS ('x' || a), d TEXT,
+             CONSTRAINT short CHECK (length(d) < 9));
+         CREATE TABLE unquoted_\u{1f600} (a INT);
+         CREATE VIRTUAL TABLE docs USING fts5(body, tokenize = 'porter');",
+    );
+    let table = table_details(&config, "t").await;
+    let columns: Vec<_> = table
+        .columns
+        .iter()
+        .map(|c| (c.name.as_str(), c.default.as_deref(), c.generated.as_deref()))
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            ("id", None, None),
+            ("a", Some("1"), None),
+            ("b", None, Some("a * 2")),
+            ("c", None, Some("'x' || a")),
+            ("d", None, None),
+        ]
+    );
+    let checks: Vec<_> = table
+        .check_constraints
+        .iter()
+        .map(|check| (check.name.as_str(), check.expression.as_str()))
+        .collect();
+    assert_eq!(checks, [("check_t_0", "a > 0"), ("short", "length(d) < 9")]);
+
+    assert_eq!(table_details(&config, "unquoted_\u{1f600}").await.columns.len(), 1);
+    assert_eq!(table_details(&config, "docs").await.columns[0].name, "body");
+
+    for (columns, check_constraints) in [(true, false), (false, true), (false, false)] {
+        let fields = TableFields { columns, check_constraints, ..TableFields::all() };
+        let operation = IntrospectOperation::TableDetails { name: "t".to_string(), fields };
+        let IntrospectResult::TableDetails { table } =
+            SqliteEngine::introspect(&config, &operation, None, None).await.expect("TableDetails")
+        else {
+            panic!("Expected TableDetails variant");
+        };
+        let generated = table.columns.iter().filter(|column| column.generated.is_some()).count();
+        assert_eq!(generated, if columns { 2 } else { 0 });
+        assert_eq!(table.check_constraints.len(), if check_constraints { 2 } else { 0 });
+    }
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn a_partial_index_says_so() {
+    let (path, config) = seeded_db(
+        "partial",
+        "CREATE TABLE t (a TEXT, gone INT);
+         CREATE UNIQUE INDEX ix_live ON t(a) WHERE gone IS NULL; CREATE INDEX ix_whole ON t(a);",
+    );
+    let listed = list_indexes(&config, None).await;
+    assert_eq!(listed.iter().map(|i| i.partial).collect::<Vec<_>>(), [true, false]);
+    let mut detailed = table_details(&config, "t").await.indexes;
+    detailed.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(detailed.iter().map(|i| i.partial).collect::<Vec<_>>(), [true, false]);
+    cleanup(&path);
+}
+
+#[tokio::test]
+async fn describe_schema_holds_every_table_and_view_in_full() {
+    let path = build_parity_fixture();
+    let config = ConnectionConfig::sqlite(path.clone());
+    let result =
+        SqliteEngine::introspect(&config, &IntrospectOperation::DescribeSchema, None, None).await;
+    let IntrospectResult::SchemaDetails { tables, views } = result.expect("DescribeSchema") else {
+        panic!("Expected SchemaDetails variant");
+    };
+    let names: Vec<_> = tables.iter().map(|table| table.name.as_str()).collect();
+    assert_eq!(names, ["bulk_rows", "customers", "order_items", "orders", "type_matrix"]);
+    for table in tables {
+        let one = serde_json::to_value(table_details(&config, &table.name).await);
+        assert_eq!(serde_json::to_value(table).expect("table"), one.expect("table"));
+    }
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].name, "v_order_totals");
+    assert!(
+        views[0].definition.is_some() && !views[0].materialized && !views[0].columns.is_empty()
+    );
     cleanup(&path);
 }
 

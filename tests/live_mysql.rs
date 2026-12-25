@@ -484,28 +484,25 @@ mysql_matrix!(
     introspect_list_tables
 );
 
-/// `--table type_matrix` surfaces exotic column types by name: ENUM, SET,
-/// JSON, and the STORED generated column.
+/// `--table type_matrix` surfaces each column type as the server writes it in DDL.
 fn introspect_type_matrix_columns(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
     let envelope = introspect_table(&home, &dsn, "type_matrix");
 
-    for (column, type_fragment) in [
-        ("c_enum", "enum"),
-        ("c_set", "set"),
+    for (column, data_type) in [
+        ("c_enum", "enum('red','green','blue')"),
+        ("c_set", "set('alpha','beta','gamma')"),
         ("c_json", "json"),
         ("c_generated", "bigint"),
-        ("c_decimal", "decimal"),
-        ("c_varbinary", "varbinary"),
+        ("c_decimal", "decimal(12,4)"),
+        ("c_varchar", "varchar(120)"),
+        ("c_varbinary", "varbinary(16)"),
     ] {
-        let data_type = find_column(&envelope, column)
-            .get("data_type")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| panic!("column {column:?} missing data_type: {envelope}"));
-        assert!(
-            data_type.to_lowercase().contains(type_fragment),
-            "column {column:?}: expected data_type containing {type_fragment:?}, got {data_type:?}"
+        assert_eq!(
+            find_column(&envelope, column).get("data_type"),
+            Some(&serde_json::json!(data_type)),
+            "column {column:?}"
         );
     }
 
@@ -521,6 +518,218 @@ mysql_matrix!(
     mysql80_introspect_type_matrix_columns,
     mysql84_introspect_type_matrix_columns,
     introspect_type_matrix_columns
+);
+
+/// Run one introspect operation that must succeed, and return its `data`.
+fn introspect_data(home: &Path, dsn: &str, args: &[&str]) -> Value {
+    let (code, stdout) = run_plenum(home, &[&["introspect", "--dsn", dsn], args].concat());
+    assert_eq!(code, 0, "introspect {args:?} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "introspect")["data"].clone()
+}
+
+/// Lengths, `unsigned`, enum values, checks and expressions arrive as `SHOW CREATE TABLE` prints
+/// them. A `NOT ENFORCED` check promises nothing, so it is left out.
+fn introspect_products_in_full(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    let envelope = introspect_table(&home, &dsn, "products");
+    let table = &envelope["data"]["table"];
+
+    let field = |name: &str, key: &str| find_column(&envelope, name).get(key).cloned();
+    let text = |value: &str| Some(serde_json::json!(value));
+    assert_eq!(field("id", "data_type"), text("int unsigned"));
+    assert_eq!(field("id", "enum_values"), None);
+    assert_eq!(field("size", "data_type"), text(r"enum('s','it''s, big','back\\slash')"));
+    let sizes = serde_json::json!(["s", "it's, big", r"back\slash"]);
+    assert_eq!(field("size", "enum_values"), Some(sizes));
+    assert_eq!(field("size", "default"), text("s"));
+    assert_eq!(field("tags", "enum_values"), Some(serde_json::json!(["new", "sale"])));
+    assert_eq!(field("gross", "generated"), text("(`net` * 2)"));
+    assert_eq!(field("gross", "default"), None);
+    assert_eq!(field("net", "generated"), None);
+    assert_eq!(field("made_at", "default"), text("CURRENT_TIMESTAMP"));
+
+    let shown = query_ok(&home, &dsn, "SHOW CREATE TABLE products");
+    let ddl = shown.pointer("/data/rows/0/1").and_then(Value::as_str).expect("DDL");
+    for (name, key) in [("gross", "generated"), ("label", "generated"), ("slug", "default")] {
+        let expression = field(name, key).expect("expression");
+        let expression = expression.as_str().expect("text");
+        assert!(ddl.contains(&format!("({expression})")), "{expression} is not in {ddl}");
+    }
+    let checks = table["check_constraints"].as_array().expect("check constraints");
+    let names: Vec<_> = checks.iter().map(|check| check["name"].as_str()).collect();
+    assert_eq!(names, [Some("ck_products_code"), Some("ck_products_net")]);
+    for check in checks {
+        let expression = check["expression"].as_str().expect("text");
+        assert!(ddl.contains(&format!("CHECK ({expression})")), "{expression} is not in {ddl}");
+    }
+
+    let indexes = serde_json::json!([
+        {
+            "name": "products_mixed",
+            "columns": ["net", r"concat(`slug`,_utf8mb4'it\'s')", "slug"],
+            "unique": true
+        },
+        {
+            "name": "products_prefix",
+            "columns": ["id", "code(10)"],
+            "unique": false
+        },
+        { "name": "products_spot", "columns": ["spot"], "unique": false },
+    ]);
+    assert_eq!(table["indexes"], indexes);
+    let mut listed =
+        introspect_data(&home, &dsn, &["--list-indexes", "products"])["indexes"].clone();
+    for index in listed.as_array_mut().expect("index list") {
+        index.as_object_mut().expect("index").remove("table");
+    }
+    assert_eq!(listed, indexes);
+
+    let args = ["--table", "products", "--check-constraints", "false"];
+    let without = introspect_data(&home, &dsn, &args)["table"].clone();
+    assert_eq!(without.get("check_constraints"), None, "{without}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_products_in_full,
+    mysql84_introspect_products_in_full,
+    introspect_products_in_full
+);
+
+/// `--describe-schema` is `--table` and `--view` for every name in the lists. A user who can only
+/// read sees all of it but the view definitions, which need `SHOW VIEW`.
+fn describe_schema_equals_one_call_per_table(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home(tag);
+    let described = introspect_data(&home, &dsn, &["--describe-schema"]);
+    assert_eq!(described["type"], serde_json::json!("schema_details"));
+
+    let names = |part: &str| -> Vec<Value> {
+        let items = described[part].as_array().expect("array");
+        items.iter().map(|item| item["name"].clone()).collect()
+    };
+    let listed = |flag: &str, key: &str| introspect_data(&home, &dsn, &[flag])[key].clone();
+    assert_eq!(Value::from(names("tables")), listed("--list-tables", "tables"));
+    assert_eq!(Value::from(names("views")), listed("--list-views", "views"));
+
+    let reader =
+        format!("mysql://plenum_reader:plenum_pw@{}:{}/{}", parts.host, parts.port, parts.database);
+    for (part, flag, key) in [("tables", "--table", "table"), ("views", "--view", "view")] {
+        for whole in described[part].as_array().expect("array") {
+            let name = whole["name"].as_str().expect("name");
+            let mut whole = whole.clone();
+            whole["row_estimate"] = Value::Null;
+            let one = |dsn: &str| {
+                let mut one = introspect_data(&home, dsn, &[flag, name])[key].clone();
+                one["row_estimate"] = Value::Null;
+                one
+            };
+            assert_eq!(one(&dsn), whole, "{name}");
+            whole.as_object_mut().expect("object").remove("definition");
+            assert_eq!(one(&reader), whole, "{name} as a reader");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_describe_schema_equals_one_call_per_table,
+    mysql84_describe_schema_equals_one_call_per_table,
+    describe_schema_equals_one_call_per_table
+);
+
+/// The server hides columns from a user who may read only some, and their part of a key. A key is
+/// then whole or absent, and the table says that parts are missing.
+fn introspect_with_rights_to_single_columns(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let parts = parse_dsn(&dsn);
+    let home = scratch_home(tag);
+    let reader = format!(
+        "mysql://plenum_column_reader:plenum_pw@{}:{}/{}",
+        parts.host, parts.port, parts.database
+    );
+    let with_null_estimate = |mut table: Value| {
+        table["row_estimate"] = Value::Null;
+        table
+    };
+    let table = |dsn: &str, name: &str| {
+        with_null_estimate(introspect_data(&home, dsn, &["--table", name])["table"].clone())
+    };
+
+    let whole = table(&dsn, "bookings");
+    assert_eq!(whole.get("incomplete"), None, "{whole}");
+    assert_eq!(whole["primary_key"], serde_json::json!(["place", "room"]));
+    assert_eq!(whole["foreign_keys"][0]["columns"], serde_json::json!(["place", "room"]));
+
+    let mut expected = whole;
+    let room = expected["columns"][0].clone();
+    assert_eq!(room["name"], serde_json::json!("room"));
+    expected["columns"] = serde_json::json!([room]);
+    expected["incomplete"] = serde_json::json!(true);
+    expected.as_object_mut().expect("object").remove("foreign_keys");
+    let bookings = table(&reader, "bookings");
+    assert_eq!(bookings, expected);
+
+    let refunds = table(&reader, "refunds");
+    assert_eq!(refunds, table(&dsn, "refunds"), "a right to every column hides nothing");
+    let keys = &refunds["foreign_keys"];
+    assert_eq!(keys[0]["referenced_columns"], serde_json::json!(["place", "room"]), "{keys}");
+
+    let view = introspect_data(&home, &reader, &["--view", "v_bookings"])["view"].clone();
+    assert_eq!(view["incomplete"], serde_json::json!(true), "{view}");
+    assert_eq!(view["columns"].as_array().map(Vec::len), Some(1), "{view}");
+
+    let described = introspect_data(&home, &reader, &["--describe-schema"]);
+    let tables: Vec<Value> = described["tables"].as_array().expect("array").clone();
+    let tables: Vec<Value> = tables.into_iter().map(with_null_estimate).collect();
+    assert_eq!(tables, [bookings, refunds]);
+    assert_eq!(described["views"], serde_json::json!([view]));
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_with_rights_to_single_columns,
+    mysql84_introspect_with_rights_to_single_columns,
+    introspect_with_rights_to_single_columns
+);
+
+/// A foreign key into another database says which; one in the same database does not.
+fn introspect_foreign_key_names_another_database(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    let args = ["--schema", "plenum_other", "--table", "product_notes"];
+    let key = introspect_data(&home, &dsn, &args)["table"]["foreign_keys"][0].clone();
+    assert_eq!(key["referenced_schema"], serde_json::json!("plenum_test"), "{key}");
+    assert_eq!(key["referenced_table"], serde_json::json!("products"), "{key}");
+    let key =
+        introspect_data(&home, &dsn, &["--table", "orders"])["table"]["foreign_keys"][0].clone();
+    assert_eq!(key.get("referenced_schema"), None, "{key}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_foreign_key_names_another_database,
+    mysql84_introspect_foreign_key_names_another_database,
+    introspect_foreign_key_names_another_database
+);
+
+/// A name that does not exist is an error, not a table without columns.
+fn introspect_missing_names_are_refused(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+    for flag in ["--table", "--view"] {
+        let (_, stdout) = run_plenum(&home, &["introspect", "--dsn", &dsn, flag, "gone"]);
+        let envelope = assert_envelope(&stdout, false, "introspect");
+        assert_eq!(envelope["error"]["code"], serde_json::json!("INVALID_INPUT"), "{flag}");
+    }
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_introspect_missing_names_are_refused,
+    mysql84_introspect_missing_names_are_refused,
+    introspect_missing_names_are_refused
 );
 
 /// `--table orders`: composite primary key and single-column FK to customers.
@@ -1430,4 +1639,343 @@ mysql_matrix!(
     mysql80_smoke_connect_introspect_select,
     mysql84_smoke_connect_introspect_select,
     smoke_connect_introspect_select
+);
+
+/// `write_access` as `connect --test` reports it for one of the seeded users.
+fn write_access(dsn_var: &str, home: &Path, user: &str) -> Value {
+    let parts = DsnParts { user: user.to_string(), ..parse_dsn(&require_dsn(dsn_var)) };
+    let (code, stdout) = run_plenum(home, &connect_test_args(&parts));
+    assert_eq!(code, 0, "connect --test as {user} failed, stdout={stdout}");
+    assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+}
+
+/// The report names exactly the rights that `04_write_access.sql` gives each user, and the
+/// server itself refuses the user that is reported as unable to write.
+#[cfg(feature = "mysql")]
+fn connect_reports_rights_to_write(dsn_var: &str, tag: &str) {
+    use mysql_async::prelude::Queryable;
+
+    let home = scratch_home(tag);
+    for (user, can_write, reasons) in [
+        ("access_reader", Some(false), &[][..]),
+        (
+            "access_member",
+            Some(true),
+            &[
+                "ADMIN OPTION on role access_writers",
+                "BINLOG_ADMIN on *.*",
+                "INSERT on plenum_test.customers",
+                "UPDATE on plenum_test.customers(name)",
+            ],
+        ),
+        ("access_executor", None, &["EXECUTE on function plenum_test.side_effect_write"]),
+        (
+            "plenum",
+            Some(true),
+            &[
+                r"ALL PRIVILEGES on `plenum\_test`.*",
+                "ALL PRIVILEGES on plenum_other.*",
+                "FILE on *.*",
+            ],
+        ),
+    ] {
+        let expected = serde_json::json!({ "can_write": can_write, "reasons": reasons });
+        assert_eq!(write_access(dsn_var, &home, user), expected, "{user}");
+    }
+
+    let DsnParts { password, host, port, database, .. } = parse_dsn(&require_dsn(dsn_var));
+    let runtime = tokio::runtime::Runtime::new().expect("start runtime");
+    let connect = |user: &str, password: &str| {
+        let dsn = format!("mysql://{user}:{password}@{host}:{port}/{database}");
+        runtime.block_on(mysql_async::Conn::from_url(dsn)).expect("connect")
+    };
+    let mut reader = connect("access_reader", &password);
+    for sql in [
+        "INSERT INTO customers VALUES (99, 'x', 'x')",
+        "UPDATE customers SET name = 'x'",
+        "DELETE FROM orders",
+        "TRUNCATE order_items",
+        "ALTER TABLE customers ADD COLUMN x INT",
+        "CREATE TABLE access_probe (id INT)",
+        "CREATE DATABASE access_probe",
+        "CREATE USER access_probe",
+        "SET GLOBAL read_only = 1",
+        "SET ROLE access_writers",
+        "SELECT side_effect_write('x')",
+        "SELECT 1 INTO OUTFILE '/var/lib/mysql-files/access_probe'",
+    ] {
+        let error = runtime.block_on(reader.query_drop(sql)).expect_err(sql);
+        let mysql_async::Error::Server(error) = error else { panic!("{sql}: {error}") };
+        let is_denied = matches!(error.code, 1044 | 1045 | 1142 | 1227 | 1370 | 3530);
+        assert!(is_denied, "{sql}: {error}");
+    }
+
+    let mut root = connect("root", "plenum_root");
+    let wrong = differences_from_the_server(dsn_var, &home, &runtime, &mut root);
+    assert!(wrong.is_empty(), "{} wrong reports:\n{}", wrong.len(), wrong.join("\n"));
+
+    let mut set_mandatory = |roles: &str| {
+        let sql = format!("SET GLOBAL mandatory_roles = '{roles}'");
+        runtime.block_on(root.query_drop(sql)).expect("set mandatory roles");
+    };
+    set_mandatory("access_mandatory");
+    let report = write_access(dsn_var, &home, "access_reader");
+    set_mandatory("");
+    let expected = serde_json::json!({ "can_write": true, "reasons": ["FILE on *.*"] });
+    assert_eq!(report, expected, "a mandatory role counts");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+#[cfg(feature = "mysql")]
+mysql_matrix!(
+    mysql80_connect_reports_rights_to_write,
+    mysql84_connect_reports_rights_to_write,
+    connect_reports_rights_to_write
+);
+
+/// Run `sql` with limits and return the envelope.
+fn limited(home: &Path, dsn: &str, sql: &str, limits: &[&str]) -> Value {
+    let mut args = vec!["query", "--dsn", dsn, "--sql", sql];
+    args.extend_from_slice(limits);
+    let (_, stdout) = run_plenum(home, &args);
+    serde_json::from_str(stdout.trim()).expect("stdout is JSON")
+}
+
+/// Nothing past the limits is read: the subquery fails from row 1002 on.
+fn query_stops_at_the_limits(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let fails_later = "SELECT a.n, (SELECT b.n FROM bulk_rows b WHERE b.n <= a.n - 1000 LIMIT 2)
+                       FROM bulk_rows a WHERE a.n > 0 ORDER BY a.n";
+    assert_eq!(error_code(&limited(&home, &dsn, fails_later, &[])), "QUERY_FAILED");
+    for (limits, first, count) in [
+        (&["--max-rows", "10"][..], 1, 10),
+        (&["--max-rows", "10", "--offset", "900"], 901, 10),
+        (&["--max-bytes", "100"], 1, 9),
+    ] {
+        for bound in [false, true] {
+            let first = if bound { Value::from(first) } else { Value::from(first.to_string()) };
+            let sql = if bound { fails_later.replace("> 0", "> ?") } else { fails_later.into() };
+            let param: &[&str] = if bound { &["--param=0"] } else { &[] };
+            let envelope = limited(&home, &dsn, &sql, &[limits, param].concat());
+            let context = format!("{limits:?} {param:?}: {envelope}");
+            assert_eq!(envelope.pointer("/data/rows/0/0"), Some(&first), "{context}");
+            assert_eq!(envelope["meta"]["has_more"], true, "{context}");
+            if !bound {
+                assert_eq!(envelope["meta"]["rows_returned"], count, "{context}");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_stops_at_the_limits,
+    mysql84_query_stops_at_the_limits,
+    query_stops_at_the_limits
+);
+
+/// Pages end exactly where the rows end, and a result without rows still names its columns.
+fn query_pages_end_with_the_rows(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    for (limits, count, has_more) in [
+        (&["--max-rows", "1500"][..], 1500, false),
+        (&["--max-rows", "1499"], 1499, true),
+        (&["--offset", "1000"], 500, false),
+        (&["--offset", "1000", "--max-rows", "500"], 500, false),
+        (&["--offset", "1500", "--max-rows", "5"], 0, false),
+        (&["--max-rows", "0"], 0, true),
+        (&["--max-bytes", "1000000"], 1500, false),
+    ] {
+        for (sql, param) in [
+            ("SELECT n FROM bulk_rows WHERE n > 0 ORDER BY n", &[][..]),
+            ("SELECT n FROM bulk_rows WHERE n > ? ORDER BY n", &["--param=0"]),
+        ] {
+            let envelope = limited(&home, &dsn, sql, &[limits, param].concat());
+            assert_eq!(envelope["meta"]["rows_returned"], count, "{limits:?}: {envelope}");
+            assert_eq!(envelope["meta"]["has_more"], has_more, "{limits:?}: {envelope}");
+            assert_eq!(envelope["data"]["columns"], serde_json::json!(["n"]), "{limits:?}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_pages_end_with_the_rows,
+    mysql84_query_pages_end_with_the_rows,
+    query_pages_end_with_the_rows
+);
+
+/// Plenum only closes the connection of a query it abandons. One that is sending rows ends at
+/// once, although it has billions left. One that is busy ends at the server's own time limit,
+/// 5 seconds after the client's.
+fn query_left_early_ends_on_the_server(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let ends_within = |marker: &str, seconds: u64| {
+        let still_there = format!(
+            "SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.processlist
+             WHERE info LIKE '%AS {marker} FROM%' AND id <> CONNECTION_ID()"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        while query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0")
+            != Some(&Value::from("0"))
+        {
+            assert!(std::time::Instant::now() < deadline, "the server still runs {marker}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+
+    let sending = format!(
+        "SELECT REPEAT('x', 300) AS {tag}_sending FROM bulk_rows a JOIN bulk_rows b JOIN bulk_rows"
+    );
+    let envelope = limited(&home, &dsn, &sending, &["--max-rows", "2"]);
+    assert_eq!(envelope["meta"]["rows_returned"], 2, "{envelope}");
+    ends_within(&format!("{tag}_sending"), 5);
+
+    let busy = format!("SELECT SLEEP(60) AS {tag}_busy FROM bulk_rows");
+    let envelope = limited(&home, &dsn, &busy, &["--timeout-ms", "500"]);
+    assert_eq!(error_code(&envelope), "QUERY_TIMEOUT", "{envelope}");
+    ends_within(&format!("{tag}_busy"), 15);
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_left_early_ends_on_the_server,
+    mysql84_query_left_early_ends_on_the_server,
+    query_left_early_ends_on_the_server
+);
+
+/// Every way a login can come to hold a right, crossed with rights of every kind: where the report
+/// disagrees with what the server lets the login do. The anonymous user holds rights that every
+/// login has, so this must not run beside another test of the report. What another account was
+/// granted may stay unknown even when it only reads.
+#[cfg(feature = "mysql")]
+fn differences_from_the_server(
+    dsn_var: &str,
+    home: &Path,
+    runtime: &tokio::runtime::Runtime,
+    root: &mut mysql_async::Conn,
+) -> Vec<String> {
+    use mysql_async::prelude::Queryable;
+
+    /// Who receives the right, how the login is tied to it, the roles it has to activate.
+    const PATHS: &[(&str, &str, &str)] = &[
+        ("<login>", "", "DEFAULT"),
+        ("matrix_a", "GRANT matrix_a TO <login>; SET DEFAULT ROLE matrix_a TO <login>", "DEFAULT"),
+        ("matrix_a", "GRANT matrix_a TO <login>", "ALL"),
+        ("matrix_b", "GRANT matrix_b TO matrix_a; GRANT matrix_a TO <login>", "ALL"),
+        ("matrix_b", "GRANT matrix_a TO <login>", "ALL"),
+        ("matrix@'%'", "", "DEFAULT"),
+        ("matrix@'%'", "GRANT matrix_a TO <login>; SET DEFAULT ROLE matrix_a TO <login>", "NONE"),
+        ("''@'%'", "", "DEFAULT"),
+    ];
+    /// The right given to `<to>` and a statement that needs it.
+    const RIGHTS: &[(&str, &str)] = &[
+        ("GRANT SELECT ON access_matrix.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT INSERT ON access_matrix.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT INSERT ON access_matrix.t TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        (
+            "GRANT INSERT (id) ON access_matrix.t TO <to>",
+            "INSERT INTO access_matrix.t (id) VALUES (1)",
+        ),
+        ("GRANT SELECT, UPDATE ON access_matrix.t TO <to>", "UPDATE access_matrix.t SET id = 1"),
+        ("GRANT ALL ON access_matrix.* TO <to>", "DROP TABLE access_matrix.gone"),
+        ("GRANT ALL ON `access\\_matrix\\_%`.* TO <to>", "CREATE TABLE access_matrix_2.t (id INT)"),
+        ("GRANT CREATE ON access_matrix.* TO <to>", "CREATE TABLE access_matrix.new (id INT)"),
+        ("GRANT DELETE ON access_matrix.t TO <to>", "DELETE FROM access_matrix.t"),
+        ("GRANT EXECUTE ON FUNCTION access_matrix.f TO <to>", "SELECT access_matrix.f()"),
+        ("GRANT INSERT ON *.* TO <to>", "INSERT INTO access_matrix.t VALUES (1)"),
+        ("GRANT CREATE USER ON *.* TO <to>", "CREATE USER matrix_new"),
+        ("GRANT SYSTEM_VARIABLES_ADMIN ON *.* TO <to>", "SET GLOBAL max_connections = 151"),
+    ];
+    const RESET: &str = "DROP DATABASE IF EXISTS access_matrix;
+        DROP DATABASE IF EXISTS access_matrix_2;
+        DROP USER IF EXISTS matrix_new, matrix@'%', ''@'%', <login>;
+        DROP ROLE IF EXISTS matrix_a, matrix_b";
+
+    let DsnParts { password, host, port, .. } = parse_dsn(&require_dsn(dsn_var));
+    let mut administer = |sql: &str| {
+        for sql in sql.split(';') {
+            runtime.block_on(root.query_drop(sql)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    };
+    let from = runtime
+        .block_on(async {
+            let dsn = format!("mysql://access_reader:{password}@{host}:{port}");
+            let mut reader = mysql_async::Conn::from_url(dsn).await?;
+            reader.query_first::<String, _>("SELECT SUBSTRING_INDEX(USER(), '@', -1)").await
+        })
+        .expect("ask for the client's host")
+        .expect("one row");
+    let login = format!("matrix@'{from}'");
+    let (mut wrong, mut allowed) = (Vec::new(), 0);
+    for (to, tie, active) in PATHS {
+        for (grant, needs_it) in RIGHTS {
+            administer(&RESET.replace("<login>", &login));
+            administer(&format!(
+                "CREATE DATABASE access_matrix; CREATE DATABASE access_matrix_2;
+                 CREATE TABLE access_matrix.t (id INT); CREATE TABLE access_matrix.gone (id INT);
+                 CREATE FUNCTION access_matrix.f() RETURNS INT DETERMINISTIC NO SQL RETURN 1;
+                 CREATE USER {login} IDENTIFIED BY '{password}', matrix@'%', ''@'%';
+                 CREATE ROLE matrix_a, matrix_b"
+            ));
+            administer(&grant.replace("<to>", to).replace("<login>", &login));
+            if !tie.is_empty() {
+                administer(&tie.replace("<login>", &login));
+            }
+            let report = {
+                let parts = DsnParts {
+                    user: "matrix".to_string(),
+                    database: "*".to_string(),
+                    ..parse_dsn(&require_dsn(dsn_var))
+                };
+                let (code, stdout) = run_plenum(home, &connect_test_args(&parts));
+                assert_eq!(code, 0, "connect --test failed, stdout={stdout}");
+                assert_envelope(&stdout, true, "connect")["data"]["write_access"].clone()
+            };
+            let attempt = runtime.block_on(async {
+                let dsn = format!("mysql://matrix:{password}@{host}:{port}");
+                let mut conn = mysql_async::Conn::from_url(dsn).await.expect("connect");
+                conn.query_drop(format!("SET ROLE {active}")).await.expect("activate the roles");
+                conn.query_drop(*needs_it).await
+            });
+            let can_write = attempt.is_ok();
+            let fits = match report["can_write"].as_bool() {
+                Some(reported) => reported == can_write,
+                None => can_write || to.contains("'%'"),
+            };
+            if !fits {
+                wrong.push(format!("{grant} to {to} ({tie}): {attempt:?}, reported {report}"));
+            }
+            allowed += usize::from(can_write);
+        }
+    }
+    administer(&RESET.replace("<login>", &login));
+    assert!(allowed > 40, "the server allowed only {allowed} of the attempts");
+    wrong
+}
+
+fn sslmode_in_a_dsn_is_applied(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let cipher = "SELECT variable_value FROM performance_schema.session_status
+                  WHERE variable_name = 'Ssl_cipher'";
+    for (options, encrypted) in [("", false), ("?sslmode=require", true)] {
+        let envelope = query_ok(&home, &format!("{dsn}{options}"), cipher);
+        let cipher = envelope.pointer("/data/rows/0/0").and_then(Value::as_str);
+        assert_eq!(cipher.map(|cipher| !cipher.is_empty()), Some(encrypted), "{envelope}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_sslmode_in_a_dsn_is_applied,
+    mysql84_sslmode_in_a_dsn_is_applied,
+    sslmode_in_a_dsn_is_applied
 );

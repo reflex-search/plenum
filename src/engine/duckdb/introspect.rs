@@ -5,8 +5,8 @@ use duckdb::{Connection, OptionalExt, Params, Row};
 
 use super::{driver_error, sql};
 use crate::engine::{
-    ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation, IntrospectResult,
-    TableFields, TableInfo, ViewInfo,
+    CheckConstraintInfo, ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation,
+    IntrospectResult, TableFields, TableInfo, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
 
@@ -25,12 +25,10 @@ pub(super) fn run(
             IntrospectResult::SchemaList { schemas }
         }
         IntrospectOperation::ListTables => {
-            let tables = collect(conn, "list tables", sql::TABLES, [schema], |r| r.get(0))?;
-            IntrospectResult::TableList { tables }
+            IntrospectResult::TableList { tables: list_tables(conn, schema)? }
         }
         IntrospectOperation::ListViews => {
-            let views = collect(conn, "list views", sql::VIEWS, [schema], |r| r.get(0))?;
-            IntrospectResult::ViewList { views }
+            IntrospectResult::ViewList { views: list_views(conn, schema)? }
         }
         IntrospectOperation::ListIndexes { table } => {
             IntrospectResult::IndexList { indexes: list_indexes(conn, schema, table.as_deref())? }
@@ -41,6 +39,16 @@ pub(super) fn run(
         IntrospectOperation::ViewDetails { name } => {
             IntrospectResult::ViewDetails { view: view_details(conn, schema, name)? }
         }
+        IntrospectOperation::DescribeSchema => IntrospectResult::SchemaDetails {
+            tables: list_tables(conn, schema)?
+                .iter()
+                .map(|name| table_details(conn, schema, name, &TableFields::all()))
+                .collect::<Result<_>>()?,
+            views: list_views(conn, schema)?
+                .iter()
+                .map(|name| view_details(conn, schema, name))
+                .collect::<Result<_>>()?,
+        },
     })
 }
 
@@ -54,6 +62,14 @@ fn collect<T>(
     let mut stmt = conn.prepare(sql).map_err(driver_error(action))?;
     let rows = stmt.query_map(params, map).map_err(driver_error(action))?;
     rows.collect::<duckdb::Result<_>>().map_err(driver_error(action))
+}
+
+fn list_tables(conn: &Connection, schema: &str) -> Result<Vec<String>> {
+    collect(conn, "list tables", sql::TABLES, [schema], |row| row.get(0))
+}
+
+fn list_views(conn: &Connection, schema: &str) -> Result<Vec<String>> {
+    collect(conn, "list views", sql::VIEWS, [schema], |row| row.get(0))
 }
 
 fn text_list(row: &Row, idx: usize) -> duckdb::Result<Vec<String>> {
@@ -75,7 +91,14 @@ fn text_list(row: &Row, idx: usize) -> duckdb::Result<Vec<String>> {
 fn list_indexes(conn: &Connection, schema: &str, table: Option<&str>) -> Result<Vec<IndexSummary>> {
     collect(conn, "list indexes", sql::INDEXES, duckdb::params![schema, table], |row| {
         let columns = text_list(row, 3)?.into_iter().map(sql::unquote_identifier).collect();
-        Ok(IndexSummary { name: row.get(0)?, table: row.get(1)?, unique: row.get(2)?, columns })
+        Ok(IndexSummary {
+            name: row.get(0)?,
+            table: row.get(1)?,
+            unique: row.get(2)?,
+            partial: false,
+            invalid: false,
+            columns,
+        })
     })
 }
 
@@ -102,8 +125,14 @@ fn table_details(
             Vec::new()
         },
         indexes: if fields.indexes { table_indexes(conn, schema, name)? } else { Vec::new() },
+        check_constraints: if fields.check_constraints {
+            check_constraints(conn, schema, name)?
+        } else {
+            Vec::new()
+        },
         comment,
         row_estimate,
+        incomplete: false,
     })
 }
 
@@ -112,10 +141,30 @@ fn columns(conn: &Connection, schema: &str, relation: &str) -> Result<Vec<Column
         Ok(ColumnInfo {
             name: row.get(0)?,
             data_type: row.get(1)?,
-            nullable: row.get(2)?,
-            default: row.get(3)?,
-            comment: row.get(4)?,
+            enum_values: enum_values(row, 2)?,
+            nullable: row.get(3)?,
+            default: row.get(4)?,
+            generated: row.get(5)?,
+            comment: row.get(6)?,
         })
+    })
+}
+
+fn enum_values(row: &Row, idx: usize) -> duckdb::Result<Option<Vec<String>>> {
+    if matches!(row.get(idx)?, Value::Null) {
+        return Ok(None);
+    }
+    let quoted = text_list(row, idx)?;
+    Ok(Some(quoted.into_iter().map(|value| value.replace("''", "'")).collect()))
+}
+
+fn check_constraints(
+    conn: &Connection,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<CheckConstraintInfo>> {
+    collect(conn, "read check constraints", sql::CHECK_CONSTRAINTS, [schema, table], |row| {
+        Ok(CheckConstraintInfo { name: row.get(0)?, expression: row.get(1)? })
     })
 }
 
@@ -130,6 +179,7 @@ fn foreign_keys(conn: &Connection, schema: &str, table: &str) -> Result<Vec<Fore
         Ok(ForeignKeyInfo {
             name: String::new(),
             columns: text_list(row, 0)?,
+            referenced_schema: None,
             referenced_table: row.get(1)?,
             referenced_columns: text_list(row, 2)?,
         })
@@ -144,7 +194,13 @@ fn table_indexes(conn: &Connection, schema: &str, table: &str) -> Result<Vec<Ind
     let indexes = list_indexes(conn, schema, Some(table))?;
     Ok(indexes
         .into_iter()
-        .map(|index| IndexInfo { name: index.name, columns: index.columns, unique: index.unique })
+        .map(|IndexSummary { name, unique, partial, invalid, columns, .. }| IndexInfo {
+            name,
+            columns,
+            unique,
+            partial,
+            invalid,
+        })
         .collect())
 }
 
@@ -158,7 +214,9 @@ fn view_details(conn: &Connection, schema: &str, name: &str) -> Result<ViewInfo>
         name: name.to_string(),
         schema: Some(schema.to_string()),
         definition,
+        materialized: false,
         columns: columns(conn, schema, name)?,
+        incomplete: false,
     })
 }
 

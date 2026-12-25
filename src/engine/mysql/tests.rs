@@ -1,13 +1,15 @@
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Value};
 
+use super::access::{read_grant, Grant};
 use super::connect::{self, build_options};
 use super::explain::{normalize_query_block, normalize_table};
+use super::introspect::{enum_values, plain_expression};
 use super::values::{json_to_param, value_to_json};
 use super::{parse_version, MySqlEngine};
 use crate::engine::{
     Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, IntrospectOperation,
-    IntrospectResult, SslMode, TableFields, TlsConfig,
+    IntrospectResult, Right, SslMode, TableFields, TlsConfig,
 };
 
 /// The `#[ignore]`d tests here expect `root:password@localhost:3306` and a `test` database.
@@ -24,6 +26,101 @@ fn local_config(database: &str) -> ConnectionConfig {
 /// A writable connection for fixtures, which the engine's read-only session cannot create.
 async fn setup_client() -> Conn {
     Conn::new(build_options(&local_config("test")).expect("options")).await.expect("connect")
+}
+
+/// The rights a row of `SHOW GRANTS` gives: server-wide, on an object, unclear.
+fn rights(row: &str) -> [Vec<String>; 3] {
+    let Some(Grant::Rights(rights)) = read_grant(row) else { panic!("no rights read from {row}") };
+    let mut found = [const { Vec::new() }; 3];
+    for right in rights {
+        let (kind, text) = match right {
+            Right::Server(text) => (0, text),
+            Right::Object(text) => (1, text),
+            Right::Unclear(text) => (2, text),
+        };
+        found[kind].push(text);
+    }
+    found
+}
+
+#[test]
+fn grants_that_only_read_give_no_right() {
+    for row in [
+        "GRANT USAGE ON *.* TO `u`@`%`",
+        "GRANT SELECT, PROCESS, SHOW DATABASES, CREATE TEMPORARY TABLES, SHOW VIEW ON *.* TO `u`@`%`",
+        "GRANT REPLICATION SLAVE, REPLICATION CLIENT ON *.* TO `u`@`%`",
+        "GRANT SHOW_ROUTINE ON *.* TO `u`@`%`",
+        "GRANT SELECT (`insert`, `to`) ON `on`.`a, INSERT ON b` TO `GRANT OPTION`@`%`",
+        "REVOKE INSERT ON `mysql`.* FROM `u`@`%`",
+    ] {
+        assert_eq!(rights(row), [const { Vec::<String>::new() }; 3], "{row}");
+    }
+}
+
+#[test]
+fn grants_that_write_are_named_with_their_scope() {
+    for (row, server, object, unclear) in [
+        ("GRANT SELECT, FILE ON *.* TO `u`@`%`", vec!["FILE on *.*"], vec![], vec![]),
+        (
+            "GRANT BINLOG_ADMIN,NEW_IN_NEXT_VERSION ON *.* TO `u`@`%`",
+            vec!["BINLOG_ADMIN on *.*", "NEW_IN_NEXT_VERSION on *.*"],
+            vec![],
+            vec![],
+        ),
+        (
+            "GRANT USAGE ON *.* TO `u`@`%` WITH GRANT OPTION",
+            vec!["GRANT OPTION on *.*"],
+            vec![],
+            vec![],
+        ),
+        (
+            r"GRANT SELECT, ALTER ROUTINE ON `shop\_eu`.* TO `u`@`%`",
+            vec![],
+            vec![r"ALTER ROUTINE on `shop\_eu`.*"],
+            vec![],
+        ),
+        (
+            "GRANT ALL PRIVILEGES ON `shop`.* TO `u`@`%`",
+            vec![],
+            vec!["ALL PRIVILEGES on shop.*"],
+            vec![],
+        ),
+        (
+            "GRANT SELECT (`a`), UPDATE (`b`, `c d`) ON `shop`.`t` TO `u`@`%`",
+            vec![],
+            vec!["UPDATE on shop.t(b)", "UPDATE on shop.t(`c d`)"],
+            vec![],
+        ),
+        ("GRANT DELETE ON \"shop\".\"t\" TO \"u\"@\"%\"", vec![], vec!["DELETE on shop.t"], vec![]),
+        (
+            "GRANT EXECUTE, ALTER ROUTINE ON FUNCTION `shop`.`f` TO `u`@`%`",
+            vec![],
+            vec!["ALTER ROUTINE on function shop.f"],
+            vec!["EXECUTE on function shop.f"],
+        ),
+        ("GRANT PROXY ON ``@`` TO `u`@`%`", vec![], vec!["PROXY on ``@``"], vec![]),
+    ] {
+        assert_eq!(rights(row), [server, object, unclear], "{row}");
+    }
+}
+
+#[test]
+fn granted_roles_are_kept_as_printed() {
+    for (row, roles) in [
+        ("GRANT `r`@`%` TO `u`@`%`", Some("`r`@`%`")),
+        (
+            "GRANT `a``b TO c`@`%`,`r`@`h` TO `u`@`%` WITH ADMIN OPTION",
+            Some("`a``b TO c`@`%`,`r`@`h`"),
+        ),
+        ("GRANT \"r\"@\"%\" TO \"u\"@\"%\"", Some("\"r\"@\"%\"")),
+        ("GRANT INSERT ON `a", None),
+        ("GRANT INSERT ON `a`.*", None),
+        ("GRANT ON `a`.* TO `u`@`%`", None),
+        ("SET DEFAULT ROLE `r` FOR `u`@`%`", None),
+        ("", None),
+    ] {
+        assert_eq!(read_grant(row), roles.map(|roles| Grant::Roles(roles.to_string())), "{row}");
+    }
 }
 
 #[test]
@@ -58,6 +155,7 @@ fn test_missing_database_error() {
         database: None,
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = build_options(&config);
@@ -142,6 +240,7 @@ async fn test_validate_connection_missing_host() {
         database: Some("test".to_string()),
         file: None,
         tls: None,
+        isolated: false,
     };
 
     let result = MySqlEngine::validate_connection(&config).await;
@@ -179,6 +278,17 @@ fn test_mysql_verify_full_requires_ca_cert() {
     let msg = result.unwrap_err().message();
     assert!(msg.contains("CA certificate"), "expected mention of CA cert: {msg}");
     assert!(!msg.contains('/'), "must not contain file path: {msg}");
+}
+
+/// The driver's own default also trusts its built-in public authorities.
+#[test]
+fn only_the_given_ca_is_trusted() {
+    for sslmode in [SslMode::VerifyCa, SslMode::VerifyFull] {
+        let (ca_cert, client_cert, client_key) = (Some("ca.pem".into()), None, None);
+        let tls = Some(TlsConfig { sslmode, ca_cert, client_cert, client_key });
+        let options = build_options(&ConnectionConfig { tls, ..local_config("test") }).unwrap();
+        assert!(mysql_async::Opts::from(options).ssl_opts().unwrap().disable_built_in_roots());
+    }
 }
 
 #[test]
@@ -245,7 +355,7 @@ async fn test_mysql_session_read_only_enforcement() {
 
 #[tokio::test]
 #[ignore = "Requires running MySQL instance"]
-async fn test_functional_index_parts_have_no_column_name() {
+async fn test_functional_index_parts_are_listed_as_expressions() {
     let mut setup = setup_client().await;
     setup.query_drop("DROP TABLE IF EXISTS plenum_functional_index_test").await.unwrap();
     setup
@@ -267,7 +377,36 @@ async fn test_functional_index_parts_have_no_column_name() {
     };
     let found: Vec<_> =
         indexes.iter().map(|i| (i.name.as_str(), i.unique, i.columns.join(","))).collect();
-    assert_eq!(found, [("expression", false, String::new()), ("mixed", true, "a,b".to_string())]);
+    assert_eq!(
+        found,
+        [
+            ("expression", false, "lower(`b`)".to_string()),
+            ("mixed", true, "a,lower(`b`),b".to_string())
+        ]
+    );
+}
+
+#[test]
+fn test_enum_values_are_read_as_the_server_writes_them() {
+    let values = |column_type| enum_values(column_type).map(|values| values.join("|"));
+    assert_eq!(values("int unsigned"), None);
+    assert_eq!(values("enum('a')").as_deref(), Some("a"));
+    assert_eq!(values("set('a','b')").as_deref(), Some("a|b"));
+    let quoted = values(r"enum('','x,y','it''s','''',')','\\','n\\n')");
+    assert_eq!(quoted.as_deref(), Some(r"|x,y|it's|'|)|\|n\n"));
+    assert_eq!(values(r"enum('\0\n\r\Z')").as_deref(), Some("\0\n\rZ"));
+}
+
+/// Expected texts are from `MySQL` 8.0, `MySQL` 5.7 and `MariaDB` 11.4.
+#[test]
+fn test_only_escaped_expressions_are_unescaped() {
+    for (stored, plain) in [
+        (r"concat(`a`,_utf8mb4\'-\\\\x\\\'\')", r"concat(`a`,_utf8mb4'-\\x\'')"),
+        (r"concat(`col`,'-\\x\'')", r"concat(`col`,'-\\x\'')"),
+        ("(`id` * 2)", "(`id` * 2)"),
+    ] {
+        assert_eq!(plain_expression(stored.to_string()), plain);
+    }
 }
 
 /// `MAX_EXECUTION_TIME` must not fire first: `SLEEP` swallows it and reports success.

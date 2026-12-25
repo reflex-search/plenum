@@ -5,6 +5,7 @@ use serde_json::{Number, Value};
 use tokio_postgres::types::{private, to_sql_checked, Format, FromSql, IsNull, Kind, ToSql, Type};
 use tokio_postgres::Row;
 
+use super::calendar;
 use super::error::{describe, engine_error};
 use crate::error::{PlenumError, Result};
 
@@ -66,7 +67,7 @@ pub(super) fn json_to_param(position: usize, value: &Value, expected: &Type) -> 
     )))
 }
 
-fn base_type(ty: &Type) -> &Type {
+pub(super) fn base_type(ty: &Type) -> &Type {
     match ty.kind() {
         Kind::Domain(base) => base_type(base),
         _ => ty,
@@ -93,15 +94,15 @@ pub(super) fn row_to_json(row: &Row) -> Result<Vec<Value>> {
         .collect()
 }
 
-/// Accepts every type, so a `NULL` is seen before any type conversion can fail.
-struct NullProbe;
+/// The value's bytes, whatever its type.
+struct Raw<'a>(&'a [u8]);
 
-impl<'a> FromSql<'a> for NullProbe {
+impl<'a> FromSql<'a> for Raw<'a> {
     fn from_sql(
         _ty: &Type,
-        _raw: &'a [u8],
+        raw: &'a [u8],
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
-        Ok(Self)
+        Ok(Self(raw))
     }
 
     fn accepts(_ty: &Type) -> bool {
@@ -109,10 +110,35 @@ impl<'a> FromSql<'a> for NullProbe {
     }
 }
 
+/// Whether [`row_to_json`] converts the type from its binary form. The rest is read as text.
+pub(super) const fn is_native(ty: &Type) -> bool {
+    matches!(
+        *ty,
+        Type::BOOL
+            | Type::INT2
+            | Type::INT4
+            | Type::INT8
+            | Type::FLOAT4
+            | Type::FLOAT8
+            | Type::VARCHAR
+            | Type::TEXT
+            | Type::BPCHAR
+            | Type::NAME
+            | Type::JSON
+            | Type::JSONB
+            | Type::BYTEA
+            | Type::TIMESTAMP
+            | Type::TIMESTAMPTZ
+            | Type::DATE
+            | Type::TIME
+            | Type::UUID
+    )
+}
+
 fn value_to_json(row: &Row, idx: usize, ty: &Type) -> Result<Value> {
-    if get::<Option<NullProbe>>(row, idx, "column")?.is_none() {
+    let Some(Raw(raw)) = get(row, idx, "column")? else {
         return Ok(Value::Null);
-    }
+    };
 
     Ok(match *ty {
         Type::BOOL => Value::Bool(get(row, idx, "boolean")?),
@@ -124,36 +150,32 @@ fn value_to_json(row: &Row, idx: usize, ty: &Type) -> Result<Value> {
         Type::VARCHAR | Type::TEXT | Type::BPCHAR | Type::NAME => {
             Value::String(get(row, idx, "string")?)
         }
-        Type::JSON | Type::JSONB => get(row, idx, "JSON")?,
-        Type::BYTEA => {
-            let bytes: &[u8] = get(row, idx, "bytea")?;
-            Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
-        }
-        Type::TIMESTAMP => {
-            let v: chrono::NaiveDateTime = get(row, idx, "timestamp")?;
-            Value::String(v.format("%Y-%m-%dT%H:%M:%S").to_string())
-        }
-        Type::TIMESTAMPTZ => {
-            let v: chrono::DateTime<chrono::Utc> = get(row, idx, "timestamptz")?;
-            Value::String(v.to_rfc3339())
-        }
-        Type::DATE => {
-            let v: chrono::NaiveDate = get(row, idx, "date")?;
-            Value::String(v.format("%Y-%m-%d").to_string())
-        }
-        Type::TIME => {
-            let v: chrono::NaiveTime = get(row, idx, "time")?;
-            Value::String(v.format("%H:%M:%S").to_string())
+        Type::JSON | Type::JSONB => json_from_text(json_text(raw)?),
+        Type::BYTEA => Value::String(base64::engine::general_purpose::STANDARD.encode(raw)),
+        Type::TIMESTAMP | Type::TIMESTAMPTZ | Type::DATE | Type::TIME => {
+            calendar::from_binary(ty, raw).map(Value::String).ok_or_else(|| {
+                PlenumError::query_failed(format!("Failed to read a {} value", ty.name()))
+            })?
         }
         Type::UUID => Value::String(get::<uuid::Uuid>(row, idx, "UUID")?.to_string()),
-        _ => Value::String(row.try_get(idx).map_err(|e| {
-            PlenumError::query_failed(format!(
-                "Failed to convert PostgreSQL type '{}' to JSON: {}",
-                ty.name(),
-                describe(&e)
-            ))
-        })?),
+        _ => {
+            return Err(PlenumError::query_failed(format!(
+                "PostgreSQL type '{}' has no binary conversion",
+                ty.name()
+            )))
+        }
     })
+}
+
+/// `jsonb` puts a version number, always 1, before the text.
+fn json_text(raw: &[u8]) -> Result<&str> {
+    std::str::from_utf8(raw.strip_prefix(&[1]).unwrap_or(raw))
+        .map_err(|e| PlenumError::query_failed(format!("Failed to get JSON value: {e}")))
+}
+
+/// A string with the JSON text when it is nested deeper than the parser goes.
+pub(super) fn json_from_text(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| Value::from(text))
 }
 
 fn get<'a, T: FromSql<'a>>(row: &'a Row, idx: usize, what: &str) -> Result<T> {
@@ -163,6 +185,6 @@ fn get<'a, T: FromSql<'a>>(row: &'a Row, idx: usize, what: &str) -> Result<T> {
 }
 
 /// JSON has no `NaN` or infinity, so they become `null`.
-fn float_to_json(v: f64) -> Value {
+pub(super) fn float_to_json(v: f64) -> Value {
     Number::from_f64(v).map_or(Value::Null, Value::Number)
 }

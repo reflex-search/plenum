@@ -1,6 +1,9 @@
 //! `PostgreSQL` engine.
 
+mod access;
+mod calendar;
 mod connect;
+mod cursor;
 mod error;
 mod explain;
 mod introspect;
@@ -8,6 +11,7 @@ mod query;
 mod sql;
 #[cfg(test)]
 mod tests;
+mod text;
 mod values;
 
 use tokio_postgres::Client;
@@ -62,8 +66,8 @@ impl DatabaseEngine for PostgresEngine {
                 sql.engine()
             )));
         }
-        let session = Session::open(config).await?;
-        let result = query::run(session.client(), sql, params, caps).await;
+        let mut session = Session::open(config).await?;
+        let result = query::run(session.client_mut(), sql, params, caps).await;
         session.close(result).await
     }
 }
@@ -92,5 +96,6 @@ async fn server_info(client: &Client, config: &ConnectionConfig) -> Result<Conne
         server_info,
         connected_database,
         user: column(&row, 2, "current user")?,
+        write_access: access::write_access(client).await,
     })
 }

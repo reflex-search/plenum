@@ -40,9 +40,10 @@ pub struct QueryInput {
     #[schemars(skip)]
     pub sql_file: Option<PathBuf>,
 
-    /// Values bound to the statement's placeholders in order: $1, $2 for postgres, ? for the other
-    /// engines. On the command line repeat `--param`; each value is read as JSON (5, true, null,
-    /// "text") and otherwise as text.
+    /// Values bound to the statement's placeholders in order: $1, $2 for postgres, {name:Type} for
+    /// clickhouse (one value per distinct name, by first appearance), ? for the other engines. On
+    /// the command line repeat `--param`; each value is read as JSON (5, true, null, "text") and
+    /// otherwise as text.
     #[arg(long = "param", value_name = "PARAM", value_parser = |raw: &str| Ok::<_, Infallible>(parse_param(raw)))]
     #[serde(default)]
     pub params: Vec<Value>,
@@ -60,11 +61,11 @@ pub struct QueryInput {
     #[arg(long)]
     pub offset: Option<usize>,
 
-    /// Query timeout in milliseconds (default: none).
+    /// Query timeout in milliseconds, at least 1 (default: none).
     #[arg(long)]
     pub timeout_ms: Option<u64>,
 
-    /// Connect to this database instead of the connection's own (postgres/mysql).
+    /// Connect to this database instead of the connection's own (postgres/mysql/clickhouse).
     #[arg(long)]
     pub target_database: Option<String>,
 
@@ -122,6 +123,9 @@ pub async fn run(
 ) -> std::result::Result<Reply<QueryData>, Failure> {
     let start = Instant::now();
     let sql = sql_text(input.sql, input.sql_file)?;
+    if input.timeout_ms == Some(0) {
+        return Err(PlenumError::invalid_input("'timeout_ms' must be at least 1").into());
+    }
     let binding = binding.in_project(input.selection.project_path.take());
     let mut config = input.selection.resolve(&binding)?;
     if input.target_database.is_some() {
@@ -139,16 +143,13 @@ pub async fn run(
 
     let capabilities = Capabilities {
         max_rows: input.max_rows,
-        max_bytes: None,
+        max_bytes: input.max_bytes,
         timeout_ms: input.timeout_ms,
         offset: input.offset,
         explain_format: input.explain_format,
     };
-    let mut result =
+    let result =
         engine::execute(&config, &sql, &input.params, &capabilities).await.map_err(&on_engine)?;
-    if let Some(max_bytes) = input.max_bytes {
-        engine::apply_byte_budget(&mut result, max_bytes);
-    }
 
     let meta = Metadata::with_query(
         result.execution_ms,
@@ -161,6 +162,7 @@ pub async fn run(
         QueryData::Timing(TimeOnlyResult {
             execution_ms: result.execution_ms,
             rows_matched: result.rows.len(),
+            rows_truncated: result.rows_truncated,
         })
     } else {
         QueryData::Rows(result)

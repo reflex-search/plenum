@@ -41,6 +41,24 @@
     }
   },
   "definitions": {
+    "CheckConstraintInfo": {
+      "description": "Check constraint information",
+      "type": "object",
+      "required": [
+        "expression",
+        "name"
+      ],
+      "properties": {
+        "expression": {
+          "description": "The condition, as the engine writes it",
+          "type": "string"
+        },
+        "name": {
+          "description": "Check constraint name; made up from the table name when the engine stores none",
+          "type": "string"
+        }
+      }
+    },
     "ColumnInfo": {
       "description": "Column information",
       "type": "object",
@@ -58,11 +76,28 @@
           ]
         },
         "data_type": {
-          "description": "Column data type (engine-specific)",
+          "description": "The engine's own full type text, such as `character varying(255)` or `int unsigned`",
           "type": "string"
         },
         "default": {
           "description": "Default value (if any)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enum_values": {
+          "description": "Allowed values in the engine's order; absent when the type is not an enum",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "generated": {
+          "description": "Expression that computes the column; absent when the column is not generated",
           "type": [
             "string",
             "null"
@@ -106,6 +141,13 @@
             "type": "string"
           }
         },
+        "referenced_schema": {
+          "description": "Schema of the referenced table; absent when it is the schema of this table",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "referenced_table": {
           "description": "Referenced table name",
           "type": "string"
@@ -122,18 +164,26 @@
       ],
       "properties": {
         "columns": {
-          "description": "Column names included in the index",
+          "description": "Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
+        "invalid": {
+          "description": "Present and true when building the index failed or is not finished; `unique` is then false",
+          "type": "boolean"
+        },
         "name": {
           "description": "Index name",
           "type": "string"
         },
+        "partial": {
+          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
+          "type": "boolean"
+        },
         "unique": {
-          "description": "Whether this is a unique index",
+          "description": "Whether the index guarantees unique values",
           "type": "boolean"
         }
       }
@@ -149,22 +199,30 @@
       ],
       "properties": {
         "columns": {
-          "description": "Column names included in the index",
+          "description": "Key columns in order. An expression appears as its text, a `MySQL` prefix as `name(10)`",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
+        "invalid": {
+          "description": "Present and true when building the index failed or is not finished; `unique` is then false",
+          "type": "boolean"
+        },
         "name": {
           "description": "Index name",
           "type": "string"
+        },
+        "partial": {
+          "description": "Present and true when a condition limits the index, so `unique` holds only for some rows",
+          "type": "boolean"
         },
         "table": {
           "description": "Table the index belongs to",
           "type": "string"
         },
         "unique": {
-          "description": "Whether this is a unique index",
+          "description": "Whether the index guarantees unique values",
           "type": "boolean"
         }
       }
@@ -334,6 +392,37 @@
               ]
             }
           }
+        },
+        {
+          "description": "Every table and view of a schema with full details, sorted by name",
+          "type": "object",
+          "required": [
+            "tables",
+            "type",
+            "views"
+          ],
+          "properties": {
+            "tables": {
+              "description": "Tables",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/TableInfo"
+              }
+            },
+            "type": {
+              "type": "string",
+              "enum": [
+                "schema_details"
+              ]
+            },
+            "views": {
+              "description": "Views, with their definitions",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ViewInfo"
+              }
+            }
+          }
         }
       ]
     },
@@ -404,6 +493,13 @@
         "name"
       ],
       "properties": {
+        "check_constraints": {
+          "description": "Check constraints that the engine enforces",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CheckConstraintInfo"
+          }
+        },
         "columns": {
           "description": "Table columns",
           "type": "array",
@@ -424,6 +520,10 @@
           "items": {
             "$ref": "#/definitions/ForeignKeyInfo"
           }
+        },
+        "incomplete": {
+          "description": "Present and true when the user may not see every column. Any other part can then be missing too, but a listed key, index or check is always whole",
+          "type": "boolean"
         },
         "indexes": {
           "description": "Indexes",
@@ -484,6 +584,14 @@
             "string",
             "null"
           ]
+        },
+        "incomplete": {
+          "description": "Present and true when the user may not see every column",
+          "type": "boolean"
+        },
+        "materialized": {
+          "description": "Present and true for a materialized view, which stores its rows until it is refreshed",
+          "type": "boolean"
         },
         "name": {
           "description": "View name",

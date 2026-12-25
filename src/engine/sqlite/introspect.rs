@@ -3,6 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Params, Row};
 use std::collections::BTreeMap;
 
+use super::definition::{self, Definition};
 use super::{driver_error, sql};
 use crate::engine::{
     ColumnInfo, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectOperation, IntrospectResult,
@@ -19,12 +20,10 @@ pub(super) fn run(conn: &Connection, operation: &IntrospectOperation) -> Result<
             "SQLite does not support ListSchemas operation (SQLite has no schema concept)",
         )),
         IntrospectOperation::ListTables => {
-            let tables = collect(conn, "list tables", sql::TABLES, [], |row| row.get(0))?;
-            Ok(IntrospectResult::TableList { tables })
+            Ok(IntrospectResult::TableList { tables: list_tables(conn)? })
         }
         IntrospectOperation::ListViews => {
-            let views = collect(conn, "list views", sql::VIEWS, [], |row| row.get(0))?;
-            Ok(IntrospectResult::ViewList { views })
+            Ok(IntrospectResult::ViewList { views: list_views(conn)? })
         }
         IntrospectOperation::ListIndexes { table } => {
             Ok(IntrospectResult::IndexList { indexes: list_indexes(conn, table.as_deref())? })
@@ -35,6 +34,16 @@ pub(super) fn run(conn: &Connection, operation: &IntrospectOperation) -> Result<
         IntrospectOperation::ViewDetails { name } => {
             Ok(IntrospectResult::ViewDetails { view: view_details(conn, name)? })
         }
+        IntrospectOperation::DescribeSchema => Ok(IntrospectResult::SchemaDetails {
+            tables: list_tables(conn)?
+                .iter()
+                .map(|name| table_details(conn, name, &TableFields::all()))
+                .collect::<Result<_>>()?,
+            views: list_views(conn)?
+                .iter()
+                .map(|name| view_details(conn, name))
+                .collect::<Result<_>>()?,
+        }),
     }
 }
 
@@ -50,12 +59,22 @@ fn collect<T>(
     rows.collect::<rusqlite::Result<_>>().map_err(driver_error(action))
 }
 
+fn list_tables(conn: &Connection) -> Result<Vec<String>> {
+    collect(conn, "list tables", sql::TABLES, [], |row| row.get(0))
+}
+
+fn list_views(conn: &Connection) -> Result<Vec<String>> {
+    collect(conn, "list views", sql::VIEWS, [], |row| row.get(0))
+}
+
 fn list_indexes(conn: &Connection, table: Option<&str>) -> Result<Vec<IndexSummary>> {
     let mut indexes = collect(conn, "list indexes", sql::INDEXES, [table], |row| {
         Ok(IndexSummary {
             name: row.get(0)?,
             table: row.get(1)?,
             unique: row.get(2)?,
+            partial: row.get(3)?,
+            invalid: false,
             columns: Vec::new(),
         })
     })?;
@@ -66,7 +85,16 @@ fn list_indexes(conn: &Connection, table: Option<&str>) -> Result<Vec<IndexSumma
 }
 
 fn index_columns(conn: &Connection, index: &str) -> Result<Vec<String>> {
-    collect(conn, "read index columns", sql::INDEX_COLUMNS, [index], |row| row.get(0))
+    let names: Vec<Option<String>> =
+        collect(conn, "read index columns", sql::INDEX_COLUMNS, [index], |row| row.get(0))?;
+    if names.iter().all(Option::is_some) {
+        return Ok(names.into_iter().flatten().collect());
+    }
+    let text: String = conn
+        .query_row(sql::INDEX_DEFINITION, [index], |row| row.get(0))
+        .map_err(driver_error("read index definition"))?;
+    let parts = definition::index_parts(index, &text)?;
+    Ok(names.into_iter().zip(parts).map(|(name, part)| name.unwrap_or(part)).collect())
 }
 
 fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<TableInfo> {
@@ -77,42 +105,82 @@ fn table_details(conn: &Connection, name: &str, fields: &TableFields) -> Result<
         return Err(PlenumError::invalid_input(format!("Table '{name}' not found")));
     }
 
-    let columns = columns(conn, name)?;
+    let mut columns = columns(conn, name)?;
     let key: BTreeMap<i64, String> = columns
         .iter()
-        .filter(|(_, key_position)| fields.primary_key && *key_position > 0)
-        .map(|(column, key_position)| (*key_position, column.name.clone()))
+        .filter(|column| fields.primary_key && column.key_position > 0)
+        .map(|column| (column.key_position, column.info.name.clone()))
         .collect();
     let primary_key: Vec<String> = key.into_values().collect();
+
+    let generated = fields.columns && columns.iter().any(|column| column.generated);
+    let Definition { checks, generated } = if generated || fields.check_constraints {
+        read_definition(conn, name, generated)?
+    } else {
+        Definition::default()
+    };
+    let mut expressions = generated.into_iter();
+    for column in columns.iter_mut().filter(|column| column.generated) {
+        column.info.generated = Some(expressions.next().unwrap_or_default());
+    }
 
     Ok(TableInfo {
         name: name.to_string(),
         schema: None,
         columns: if fields.columns {
-            columns.into_iter().map(|(column, _)| column).collect()
+            columns.into_iter().map(|column| column.info).collect()
         } else {
             Vec::new()
         },
         primary_key: (!primary_key.is_empty()).then_some(primary_key),
         foreign_keys: if fields.foreign_keys { foreign_keys(conn, name)? } else { Vec::new() },
         indexes: if fields.indexes { table_indexes(conn, name)? } else { Vec::new() },
+        check_constraints: if fields.check_constraints { checks } else { Vec::new() },
         comment: None,
         row_estimate: row_estimate(conn, name),
+        incomplete: false,
     })
 }
 
-/// Columns of a table or view, each with its position in the primary key, or 0.
-fn columns(conn: &Connection, relation: &str) -> Result<Vec<(ColumnInfo, i64)>> {
-    collect(conn, "read columns", sql::COLUMNS, [relation], |row| {
-        let column = ColumnInfo {
-            name: row.get(0)?,
-            data_type: row.get(1)?,
-            nullable: !row.get::<_, bool>(2)?,
-            default: row.get(3)?,
-            comment: None,
-        };
-        Ok((column, row.get(4)?))
+struct Column {
+    info: ColumnInfo,
+    /// Counted from 1, or 0 outside the primary key.
+    key_position: i64,
+    generated: bool,
+}
+
+/// The columns of a table or view, without the expressions of generated ones.
+fn columns(conn: &Connection, relation: &str) -> Result<Vec<Column>> {
+    let action = format!("read columns of '{relation}'");
+    collect(conn, &action, sql::COLUMNS, [relation], |row| {
+        Ok(Column {
+            info: ColumnInfo {
+                name: row.get(0)?,
+                data_type: row.get(1)?,
+                enum_values: None,
+                nullable: !row.get::<_, bool>(2)?,
+                default: row.get(3)?,
+                generated: None,
+                comment: None,
+            },
+            key_position: row.get(4)?,
+            generated: row.get(5)?,
+        })
     })
+}
+
+/// Reads the table's own text only when it can hold something the pragmas do not report.
+fn read_definition(conn: &Connection, table: &str, generated: bool) -> Result<Definition> {
+    let text: Option<String> = conn
+        .query_row(sql::TABLE_DEFINITION, [table], |row| row.get(0))
+        .optional()
+        .map_err(driver_error("read table definition"))?;
+    match text {
+        Some(text) if generated || text.to_ascii_uppercase().contains("CHECK") => {
+            definition::read(table, &text)
+        }
+        _ => Ok(Definition::default()),
+    }
 }
 
 fn foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyInfo>> {
@@ -129,6 +197,7 @@ fn foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyInfo>> {
         let key = keys.entry(id).or_insert_with(|| ForeignKeyInfo {
             name: format!("fk_{table}_{id}"),
             columns: Vec::new(),
+            referenced_schema: None,
             referenced_table,
             referenced_columns: Vec::new(),
         });
@@ -140,7 +209,13 @@ fn foreign_keys(conn: &Connection, table: &str) -> Result<Vec<ForeignKeyInfo>> {
 
 fn table_indexes(conn: &Connection, table: &str) -> Result<Vec<IndexInfo>> {
     let mut indexes = collect(conn, "read table indexes", sql::TABLE_INDEXES, [table], |row| {
-        Ok(IndexInfo { name: row.get(0)?, unique: row.get(1)?, columns: Vec::new() })
+        Ok(IndexInfo {
+            name: row.get(0)?,
+            columns: Vec::new(),
+            unique: row.get(1)?,
+            partial: row.get(2)?,
+            invalid: false,
+        })
     })?;
     for index in &mut indexes {
         index.columns = index_columns(conn, &index.name)?;
@@ -160,8 +235,15 @@ fn view_details(conn: &Connection, name: &str) -> Result<ViewInfo> {
         .optional()
         .map_err(driver_error("read view definition"))?
         .ok_or_else(|| PlenumError::invalid_input(format!("View '{name}' not found")))?;
-    let columns = columns(conn, name)?.into_iter().map(|(column, _)| column).collect();
-    Ok(ViewInfo { name: name.to_string(), schema: None, definition, columns })
+    let columns = columns(conn, name)?.into_iter().map(|column| column.info).collect();
+    Ok(ViewInfo {
+        name: name.to_string(),
+        schema: None,
+        definition,
+        materialized: false,
+        columns,
+        incomplete: false,
+    })
 }
 
 #[cfg(test)]

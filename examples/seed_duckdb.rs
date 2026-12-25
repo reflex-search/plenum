@@ -44,11 +44,12 @@ fn main() {
             (2, 'Grace Hopper 🌟', 'grace@example.com'),
             (3, 'Annie Easley',    'annie@example.com');
 
+        CREATE TYPE order_status AS ENUM ('pending', 'shipped', 'cancelled');
         CREATE TABLE orders (
-            customer_id INTEGER   NOT NULL,
-            order_no    INTEGER   NOT NULL,
-            status      VARCHAR   NOT NULL DEFAULT 'pending',
-            placed_at   TIMESTAMP NOT NULL,
+            customer_id INTEGER      NOT NULL,
+            order_no    INTEGER      NOT NULL,
+            status      order_status NOT NULL DEFAULT 'pending',
+            placed_at   TIMESTAMP    NOT NULL,
             PRIMARY KEY (customer_id, order_no),
             FOREIGN KEY (customer_id) REFERENCES customers(id)
         );
@@ -62,8 +63,9 @@ fn main() {
             order_no    INTEGER       NOT NULL,
             line_no     INTEGER       NOT NULL,
             sku         VARCHAR       NOT NULL,
-            qty         INTEGER       NOT NULL,
+            qty         INTEGER       NOT NULL CHECK (qty > 0),
             unit_price  DECIMAL(10,2) NOT NULL,
+            line_total  DECIMAL(12,2) GENERATED ALWAYS AS (qty * unit_price),
             PRIMARY KEY (customer_id, order_no, line_no),
             FOREIGN KEY (customer_id, order_no)
                 REFERENCES orders(customer_id, order_no)
