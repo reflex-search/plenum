@@ -6,7 +6,7 @@
 
 mod tools;
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -54,8 +54,9 @@ struct Request {
 /// strict clients drop the connection on one.
 pub async fn serve(server: &Server) -> io::Result<()> {
     let mut session = Session { server, initialized: false };
-    for line in BufReader::new(io::stdin()).lines() {
-        let response = match serde_json::from_str(&line?) {
+    let mut line = String::new();
+    while io::stdin().read_line(&mut line)? > 0 {
+        let response = match serde_json::from_str(&line) {
             Ok(Value::Array(batch)) => session.answer_batch(batch).await,
             Ok(message) => session.answer(message).await,
             Err(_) => None,
@@ -63,6 +64,7 @@ pub async fn serve(server: &Server) -> io::Result<()> {
         if let Some(response) = response {
             respond(&response)?;
         }
+        line.clear();
     }
     Ok(())
 }

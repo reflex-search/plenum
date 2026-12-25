@@ -91,8 +91,8 @@ After the first manual publish, configure trusted publishing:
      -f ref=main -f 'inputs[tag]=v0.2.0'
    ```
    The tag must match the version in `Cargo.toml`. The workflow creates it on the newest
-   commit of `main`. A published version cannot be replaced, so an agent starts a release
-   only when a person asks for it.
+   commit of `main`. A published version cannot be replaced. `CLAUDE.md` says when an agent
+   may start a release without asking.
 
 To build everything without publishing, use `dry-run` as the tag. This works on any branch.
 

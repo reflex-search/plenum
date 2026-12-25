@@ -81,3 +81,13 @@ cargo run --bin generate-schemas
 CI also runs the Kani proofs and mutation-tests the lines a pull request changes. A surviving mutant means a missing test.
 
 Live tests need the `PLENUM_TEST_MYSQL_DSN`, `PLENUM_TEST_MYSQL84_DSN`, `PLENUM_TEST_POSTGRES_DSN`, `PLENUM_TEST_CLICKHOUSE_DSN` and `PLENUM_TEST_CLICKHOUSE_TLS_DSN` variables and fail when one is missing. Seed data is in `tests/live/seed/`. Tests must be deterministic and never use cloud services.
+
+## Pull requests and releases
+
+The maintainer gives an agent that works at their request this standing permission, for its own pull requests:
+
+- Commit, push, and open the pull request without asking, when the work is ready and you know of no unresolved blocker.
+- Merge it without asking, when each check passes, it has no conflict, and each review comment has an answer. Then go on with the next part of the task.
+- Release without asking, on the same terms, also when the merge itself publishes.
+
+Ask the maintainer first about new spending, a deletion of data, the disclosure of a security problem, or the direction of the product. A pull request of another person is theirs to decide. What they say in a task wins over this section.
