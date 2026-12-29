@@ -244,6 +244,20 @@ fn to_flags(arguments: &Value) -> Vec<String> {
     flags
 }
 
+/// Whitespace costs the agent tokens. Lengths are compared because re-serializing sorts the keys.
+#[test]
+fn mcp_results_and_errors_are_compact_json() {
+    let project = Project::new();
+    for (sql, is_error) in [("SELECT * FROM users", false), ("DROP TABLE users", true)] {
+        let response = project.mcp_call("query", &json!({ "sql": sql }));
+        assert_eq!(response["result"]["isError"], json!(is_error), "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().expect("text");
+        let content: Value = serde_json::from_str(text).expect("tool result is JSON");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(text.len(), content.to_string().len(), "{text}");
+    }
+}
+
 #[test]
 fn introspect_operations_return_the_same_data() {
     let project = Project::new();

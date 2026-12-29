@@ -343,7 +343,7 @@ fn data<T: Serialize>(result: std::result::Result<Reply<T>, Failure>) -> Result<
 }
 
 fn to_text(data: &impl Serialize) -> Result<String> {
-    serde_json::to_string_pretty(data).map_err(|e| unserializable(&e))
+    serde_json::to_string(data).map_err(|e| unserializable(&e))
 }
 
 fn unserializable(error: &serde_json::Error) -> PlenumError {
