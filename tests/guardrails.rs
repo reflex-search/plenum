@@ -451,7 +451,7 @@ fn doc_links_flag_only_missing_relative_targets() {
     assert_eq!(missing("[a](A.md)\n[a](A.md) or [b](LICENSE-MIT)"), [2]);
     assert_eq!(missing("[b](gone/B.md#part)"), [1]);
     let fine = "[a](A.md#part) [b](schemas/) [c](#part) [d](https://x.org/y) [e](mailto:a@x.org)";
-    assert!(missing(fine).is_empty());
+    assert_eq!(missing(fine), Vec::<usize>::new());
 }
 
 /// Snippets with the clippy or rustc lint that must reject them.
