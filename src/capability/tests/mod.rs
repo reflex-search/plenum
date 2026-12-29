@@ -39,6 +39,25 @@ fn assert_refused(engine: DatabaseType, statements: &[&str], code: &str, message
 
 fn assert_rejected(engine: DatabaseType, statements: &[&str]) {
     assert_refused(engine, statements, "CAPABILITY_VIOLATION", "Plenum is read-only");
+    for sql in statements {
+        assert!(reason(engine, sql).len() > 10, "{engine:?} {sql:?}: no reason");
+    }
+}
+
+/// What the refusal says between its fixed first words and the request to run the SQL by hand.
+fn reason(engine: DatabaseType, sql: &str) -> String {
+    let message = ReadOnlySql::check(sql, engine).unwrap_err().message();
+    let reason = message
+        .strip_prefix("Capability violation: Plenum is read-only and cannot execute this query: ")
+        .and_then(|rest| rest.strip_suffix(&format!(". Please run this query manually:\n\n{sql}")));
+    reason.unwrap_or_else(|| panic!("{engine:?}: {message}")).to_string()
+}
+
+#[track_caller]
+fn assert_reasons(engine: DatabaseType, cases: &[(&str, &str)]) {
+    for (sql, expected) in cases {
+        assert_eq!(reason(engine, sql), *expected, "{sql:?}");
+    }
 }
 
 fn assert_multi_statement(engine: DatabaseType, statements: &[&str]) {
@@ -315,4 +334,98 @@ fn explained_statement_is_none_without_explain() {
     }
     let described = ReadOnlySql::check("DESCRIBE SELECT 1", DatabaseType::MySQL).unwrap();
     assert_eq!(described.explained_statement(), None);
+}
+
+#[test]
+fn a_statement_with_an_unknown_start_is_refused_with_the_allowed_ones() {
+    for (engine, allowed) in [
+        (
+            DatabaseType::Postgres,
+            "SELECT, WITH, EXPLAIN, SHOW, BEGIN, START, COMMIT, ROLLBACK, SAVEPOINT, RELEASE",
+        ),
+        (
+            DatabaseType::MySQL,
+            "SELECT, WITH, EXPLAIN, SHOW, DESCRIBE, DESC, BEGIN, START, COMMIT, ROLLBACK, \
+             SAVEPOINT, RELEASE",
+        ),
+        (
+            DatabaseType::SQLite,
+            "SELECT, WITH, EXPLAIN, PRAGMA, BEGIN, COMMIT, ROLLBACK, SAVEPOINT, RELEASE",
+        ),
+        (
+            DatabaseType::DuckDB,
+            "SELECT, WITH, SHOW, DESCRIBE, DESC, SUMMARIZE, PRAGMA, EXPLAIN, BEGIN, COMMIT, \
+             ROLLBACK, SAVEPOINT, RELEASE",
+        ),
+        (DatabaseType::ClickHouse, "SELECT, WITH, EXPLAIN, SHOW, DESCRIBE, DESC, EXISTS"),
+    ] {
+        let expected = |start: &str, advice: &str| {
+            format!(
+                "the statement starts with {start}, which is not a known read statement here \
+                 (allowed: {allowed}){advice}"
+            )
+        };
+        for (sql, expected) in [
+            ("SELEC 1", expected("SELEC", "")),
+            ("DELETE FROM t", expected("DELETE", "")),
+            ("'text' 1", expected("something other than a word", "")),
+            (
+                "TABLE x",
+                expected("TABLE", "; write SELECT * FROM and the name of the table instead"),
+            ),
+            (
+                "VALUES (1)",
+                expected(
+                    "VALUES",
+                    "; write SELECT and the values instead, and join several rows with UNION ALL",
+                ),
+            ),
+            (
+                "(SELECT 1) UNION (SELECT 2)",
+                expected(
+                    "a parenthesis",
+                    "; remove the parentheses around SELECT, or put the whole statement into \
+                     SELECT * FROM (...) AS t",
+                ),
+            ),
+            (";", "the statement is missing".to_string()),
+            ("SELECT", "nothing follows SELECT".to_string()),
+        ] {
+            assert_eq!(reason(engine, sql), expected, "{engine:?}");
+        }
+        assert_accepted(
+            engine,
+            &[
+                "SELECT * FROM x",
+                "SELECT 1, 'a' UNION ALL SELECT 2, 'b'",
+                "SELECT 1 UNION SELECT 2",
+                "SELECT * FROM ((SELECT 1) UNION (SELECT 2)) AS t",
+            ],
+        );
+    }
+}
+
+#[test]
+fn the_advice_to_quote_a_word_is_accepted_when_followed() {
+    const WORDS: &[&str] = &[
+        "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "COPY", "TRUNCATE", "DROP", "ALTER",
+        "CREATE", "GRANT", "REVOKE", "RENAME", "ATTACH", "DETACH", "LOAD", "VACUUM", "REINDEX",
+        "LOCK", "UNLOCK", "CALL", "INTO", "FORMAT", "SETTINGS",
+    ];
+    for (engine, refused_words) in ENGINES.into_iter().zip([22, 15, 7, 22, 6]) {
+        let mut advised = 0;
+        for word in WORDS {
+            for sql in ["SELECT ? FROM t", "SELECT 1 AS ?", "SELECT ? x, a.? FROM ? WHERE ? = 1"] {
+                let query = |name: &str| sql.replace('?', name);
+                if ReadOnlySql::check(&query(word), engine).is_ok() {
+                    continue;
+                }
+                let why = reason(engine, &query(word));
+                let (_, quoted) = why.split_once("quote it as ").expect(&why);
+                assert_accepted(engine, &[&query(quoted)]);
+                advised += usize::from(sql.starts_with("SELECT ? x"));
+            }
+        }
+        assert_eq!(advised, refused_words, "{engine:?}");
+    }
 }

@@ -102,6 +102,11 @@ fn postgres16_hidden_file_writes_are_refused_without_effect() {
         "EXPLAIN ANALYZE SELECT \"lo_export\"(4242,'<path>')",
         "COPY (SELECT 1) TO '<path>'",
         "COPY (SELECT 1) TO PROGRAM 'cat > <path>'",
+        "SHOW lo_export(4242,'<path>')",
+        "SHOW ALL; SELECT lo_export(4242,'<path>')",
+        "SHOW \"a\"; SELECT lo_export(4242,'<path>') --\"",
+        "SHOW server_version --\r; SELECT lo_export(4242,'<path>')",
+        "EXPLAIN ANALYZE SHOW lo_export(4242,'<path>')",
     ]
     .iter()
     .enumerate()

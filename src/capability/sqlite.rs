@@ -1,8 +1,10 @@
 //! `SQLite` rules.
 
-use super::token::{
-    after, called_names, matches_any, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token,
+use super::refusal::{
+    in_double_quotes, judge, refuse_functions, refuse_words, refused_pragma, require_known_form,
+    require_more_than_one_word, Statement, Verdict,
 };
+use super::token::{after, matches_any, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token};
 
 pub const DIALECTS: &[Dialect] = &[Dialect {
     backslash_text: false,
@@ -62,9 +64,24 @@ const SETTABLE_PRAGMAS: &[&str] = &[
     "CACHE_SIZE",
 ];
 
-pub fn is_read_only(statement: &[Token]) -> bool {
-    let inner = explained(statement).unwrap_or(statement);
-    is_query(inner) || is_pragma(inner) || is_transaction_control(statement)
+/// The words that may start a statement.
+pub const STATEMENTS: &[Statement] = &[
+    ("SELECT", check_query),
+    ("WITH", check_query),
+    ("EXPLAIN", check_explain),
+    ("PRAGMA", check_pragma),
+    ("BEGIN", check_transaction_control),
+    ("COMMIT", check_transaction_control),
+    ("ROLLBACK", check_transaction_control),
+    ("SAVEPOINT", check_transaction_control),
+    ("RELEASE", check_transaction_control),
+];
+
+const EXPLAINABLE: &[Statement] =
+    &[("SELECT", check_query), ("WITH", check_query), ("PRAGMA", check_pragma)];
+
+fn check_explain(statement: &[Token]) -> Verdict {
+    judge(explained(statement).unwrap_or_default(), EXPLAINABLE, "the statement after EXPLAIN")
 }
 
 /// The statement after `EXPLAIN` or `EXPLAIN QUERY PLAN`.
@@ -72,11 +89,16 @@ pub fn explained<'t, 'a>(statement: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> 
     after(statement, &["EXPLAIN", "QUERY", "PLAN"]).or_else(|| after(statement, &["EXPLAIN"]))
 }
 
-fn is_query(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_one_of(&["SELECT", "WITH"]))
-        && !statement.iter().any(|token| token.is_one_of(WRITE_WORDS))
-        && !statement.iter().any(is_writing_pragma_table)
-        && !called_names(statement).any(|name| FORBIDDEN_FUNCTIONS.contains(&name.as_str()))
+fn check_query(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_words(statement, WRITE_WORDS, &[], in_double_quotes)?;
+    if let Some(table) = statement.iter().find(|token| is_writing_pragma_table(token)) {
+        return Err(format!(
+            "{} is not on the list of pragma tables that only read",
+            table.folded().to_lowercase()
+        ));
+    }
+    refuse_functions(statement, |name| FORBIDDEN_FUNCTIONS.contains(&name))
 }
 
 /// `pragma_x` tables run `PRAGMA x`, and take their value from a hidden column too.
@@ -91,18 +113,31 @@ fn is_writing_pragma_table(token: &Token) -> bool {
     })
 }
 
-fn is_pragma(statement: &[Token]) -> bool {
-    let named = |name: &Token, lists: &[&[&str]]| lists.iter().any(|list| name.is_one_of(list));
-    match after(statement, &["PRAGMA"]) {
-        Some([name]) => named(name, &[INTROSPECTION_PRAGMAS, SETTABLE_PRAGMAS]),
-        Some([name, open, argument, close]) => {
-            named(name, &[PRAGMAS_WITH_ARGUMENT])
+fn check_pragma(statement: &[Token]) -> Verdict {
+    let [_, name, rest @ ..] = statement else { return require_more_than_one_word(statement) };
+    let bare = name.is_one_of(INTROSPECTION_PRAGMAS) || name.is_one_of(SETTABLE_PRAGMAS);
+    let with_argument = name.is_one_of(PRAGMAS_WITH_ARGUMENT);
+    let is_read = match rest {
+        [] => bare,
+        [open, argument, close] => {
+            with_argument
                 && open.is_symbol("(")
                 && (argument.is_name() || matches!(argument.kind, Kind::Text | Kind::Number))
                 && close.is_symbol(")")
         }
         _ => false,
+    };
+    if is_read {
+        return Ok(());
     }
+    if rest.first().is_some_and(|token| token.is_symbol(".")) {
+        return Err("PRAGMA takes no schema name here; leave it out".to_string());
+    }
+    Err(refused_pragma(name, bare, with_argument))
+}
+
+fn check_transaction_control(statement: &[Token]) -> Verdict {
+    require_known_form(statement, is_transaction_control(statement))
 }
 
 fn is_transaction_control(statement: &[Token]) -> bool {
