@@ -86,12 +86,16 @@ impl Project {
         self.command(&args).stdin(Stdio::null()).output().expect("run plenum")
     }
 
-    fn cli(&self, command: &str, arguments: &Value) -> Outcome {
+    fn cli_envelope(&self, command: &str, arguments: &Value) -> Value {
         let mut args = vec![command.to_string()];
         args.extend(["--project-path".to_string(), text(&self.dir("project"))]);
         args.extend(to_flags(arguments));
         let output = self.command(&args).stdin(Stdio::null()).output().expect("run plenum");
-        Outcome::from_envelope(&envelope(&output))
+        envelope(&output)
+    }
+
+    fn cli(&self, command: &str, arguments: &Value) -> Outcome {
+        Outcome::from_envelope(&self.cli_envelope(command, arguments))
     }
 
     fn mcp_response(&self, server_args: &[&str], method: &str, params: &Value) -> Value {
@@ -302,6 +306,24 @@ fn queries_return_the_same_data() {
     ] {
         project.both_data("query", &arguments);
     }
+}
+
+#[test]
+fn a_refusal_gives_the_same_reason_on_both_surfaces() {
+    let project = Project::new();
+    let arguments = json!({ "sql": "SELECT update FROM users" });
+    let cli = project.cli_envelope("query", &arguments);
+    let mcp = tool_error(&project.mcp_call("query", &arguments));
+    assert_eq!(cli["error"]["message"], mcp["message"]);
+    assert_eq!(
+        mcp["message"],
+        json!(
+            "Capability violation: Plenum is read-only and cannot execute this query: it contains \
+             the word UPDATE, which is refused everywhere outside quotes; if it is meant as a \
+             name, quote it as \"update\". Please run this query manually:\n\n\
+             SELECT update FROM users"
+        )
+    );
 }
 
 #[test]
