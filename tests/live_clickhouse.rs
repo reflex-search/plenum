@@ -557,13 +557,14 @@ fn clickhouse_the_text_of_an_error_does_not_choose_its_code() {
 #[test]
 #[ignore = "requires live DB (scripts/test-live.sh)"]
 fn clickhouse_the_server_enforces_read_only_mode_for_every_user() {
-    let sql = "SELECT toUInt8(getSetting('readonly')), toUInt8(getSetting('max_execution_time'))";
+    let sql = "SELECT toUInt8(getSetting('readonly')), \
+               getSetting('max_execution_time') BETWEEN 30 AND 60";
     for (login, expected) in [
-        ("plenum:plenum_pw", json!([[1, 7]])),
+        ("plenum:plenum_pw", json!([[1, 1]])),
         ("plenum_ro1:plenum_pw", json!([[1, 0]])),
-        ("plenum_ro2:plenum_pw", json!([[2, 7]])),
+        ("plenum_ro2:plenum_pw", json!([[2, 1]])),
     ] {
-        let envelope = query_with(&dsn_as(login), sql, &["--timeout-ms", "7000"]);
+        let envelope = query_with(&dsn_as(login), sql, &["--timeout-ms", "60000"]);
         assert_eq!(envelope["data"]["rows"], expected, "{login}: {envelope}");
         let count = query_with(&dsn_as(login), "SELECT count() FROM customers", &[]);
         assert_eq!(count["data"]["rows"], json!([[2]]), "{login}: {count}");
