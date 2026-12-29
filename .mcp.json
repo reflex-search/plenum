@@ -2,11 +2,10 @@
   "mcpServers": {
     "plenum": {
       "type": "stdio",
-      "command": "${PLENUM_BIN:-plenum}",
+      "command": "sh",
       "args": [
-        "mcp",
-        "--project-path",
-        "${CLAUDE_PROJECT_DIR:-.}"
+        "-c",
+        "exec \"${PLENUM_BIN:-plenum}\" mcp --project-path \"$CLAUDE_PROJECT_DIR\""
       ],
       "env": {}
     }
