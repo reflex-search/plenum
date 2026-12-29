@@ -81,4 +81,4 @@ Config files are plain JSON. Prefer a reference over a stored password:
 
 ## Report a vulnerability
 
-Open an issue at <https://github.com/reflex-search/plenum/issues> with the `security` label. Say what is affected, but leave out working exploit SQL until a fix is released.
+Report it privately at <https://github.com/reflex-search/plenum/security/advisories/new>. Say what is affected and how to reproduce it. Do not open a public issue.
