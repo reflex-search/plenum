@@ -10,7 +10,7 @@ use super::text::{array_to_json, scalar_to_json};
 use super::values::json_to_param;
 use super::PostgresEngine;
 use crate::engine::{
-    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, ExplainFormat,
+    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, Deadline, ExplainFormat,
     IntrospectOperation, IntrospectResult, SslMode, TlsConfig,
 };
 use crate::error::PlenumError;
@@ -70,7 +70,7 @@ fn test_missing_database_error() {
 async fn test_validate_connection() {
     let config = local_config("postgres");
 
-    let result = PostgresEngine::validate_connection(&config).await;
+    let result = PostgresEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "Connection validation failed: {:?}", result.err());
 
     let info = result.unwrap();
@@ -85,7 +85,7 @@ async fn test_validate_connection() {
 async fn test_validate_connection_wildcard() {
     let config = local_config("*");
 
-    let result = PostgresEngine::validate_connection(&config).await;
+    let result = PostgresEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "Wildcard connection validation failed: {:?}", result.err());
 
     let info = result.unwrap();
@@ -120,7 +120,7 @@ async fn test_validate_connection_wrong_engine() {
     let mut config = local_config("postgres");
     config.engine = DatabaseType::SQLite;
 
-    let result = PostgresEngine::validate_connection(&config).await;
+    let result = PostgresEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("Expected PostgreSQL engine"));
 }
@@ -139,7 +139,7 @@ async fn test_validate_connection_missing_host() {
         isolated: false,
     };
 
-    let result = PostgresEngine::validate_connection(&config).await;
+    let result = PostgresEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("PostgreSQL requires 'host' parameter"));
 }
@@ -171,6 +171,7 @@ async fn test_introspect_schema() {
         },
         None,
         Some("public"),
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "Introspection failed: {:?}", result.err());
@@ -352,7 +353,7 @@ async fn test_tls_verify_full_connects() {
         client_cert: None,
         client_key: None,
     });
-    let result = PostgresEngine::validate_connection(&config).await;
+    let result = PostgresEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "TLS verify-full connection failed: {:?}", result.err());
 }
 
@@ -360,7 +361,8 @@ async fn test_tls_verify_full_connects() {
 #[tokio::test]
 #[ignore = "Requires running PostgreSQL instance"]
 async fn test_postgres_session_read_only_enforcement() {
-    let session = Session::open(&local_config("postgres")).await.expect("open");
+    let session =
+        Session::open(&local_config("postgres"), Deadline::default()).await.expect("open");
 
     for write in [
         "INSERT INTO pg_catalog.pg_description SELECT * FROM pg_catalog.pg_description LIMIT 0",
@@ -379,7 +381,8 @@ async fn test_postgres_session_read_only_enforcement() {
 #[tokio::test]
 #[ignore = "Requires running PostgreSQL instance"]
 async fn test_missing_current_schema_is_an_error_not_a_panic() {
-    let session = Session::open(&local_config("postgres")).await.expect("open");
+    let session =
+        Session::open(&local_config("postgres"), Deadline::default()).await.expect("open");
     session.client().execute("SET search_path = ''", &[]).await.expect("clear search_path");
 
     let error = target_schema(session.client(), None).await.expect_err("no current schema");
@@ -414,7 +417,7 @@ async fn test_broken_connection_reports_why_it_broke() {
 async fn test_statement_timeout_fires_server_side() {
     let config = local_config("postgres");
 
-    let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(1000)), ..Capabilities::default() };
     let result = crate::engine::execute_sql(&config, "SELECT pg_sleep(10)", &[], &caps).await;
 
     assert!(result.is_err(), "Expected timeout error, got Ok");
@@ -437,11 +440,49 @@ fn test_is_statement_timeout_with_non_timeout_error() {
     assert!(!is_statement_timeout(&error));
 }
 
-/// The server must cancel first: only then is the error `QUERY_TIMEOUT`.
+/// The server answers the login and the first statement, then nothing more.
+#[tokio::test]
+async fn test_introspection_ends_when_the_server_stops_answering() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let server = async {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buffer = [0; 1024];
+        for answer in [
+            &b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I"[..],
+            b"1\0\0\0\x04t\0\0\0\x06\0\0n\0\0\0\x04Z\0\0\0\x05I",
+            b"2\0\0\0\x04C\0\0\0\x08SET\0Z\0\0\0\x05I",
+        ] {
+            assert_ne!(socket.read(&mut buffer).await.expect("request"), 0);
+            socket.write_all(answer).await.expect("answer");
+        }
+        std::future::pending::<()>().await;
+    };
+    let mut config = local_config("d");
+    config.host = Some("127.0.0.1".to_string());
+    config.port = Some(port);
+    let tables = IntrospectOperation::ListTables;
+    let deadline = Deadline::after(Some(1000));
+    let found = PostgresEngine::introspect(&config, &tables, None, None, deadline);
+    let error = tokio::select! {
+        found = found => found.expect_err("no answer"),
+        () = server => unreachable!("the server waits forever"),
+    };
+    assert_eq!(error.error_code(), "QUERY_TIMEOUT", "{error}");
+}
+
 #[test]
-fn test_client_deadline_is_after_the_server_timeout() {
-    let server_limit = std::time::Duration::from_millis(50);
-    assert!(super::query::client_deadline(server_limit) > server_limit);
+fn test_a_backstop_is_after_the_limit_it_backs() {
+    let limit = std::time::Duration::from_millis(50);
+    assert!(super::query::with_grace(limit) > limit);
+}
+
+#[test]
+fn test_no_time_left_does_not_turn_the_server_timeout_off() {
+    let set = |limit| super::sql::set_statement_timeout(limit);
+    assert_eq!(set(std::time::Duration::ZERO), "SET statement_timeout = '1ms'");
+    assert_eq!(set(std::time::Duration::from_millis(50)), "SET statement_timeout = '50ms'");
+    assert_eq!(set(std::time::Duration::MAX), "SET statement_timeout = '2147483647ms'");
 }
 
 #[tokio::test]
@@ -490,6 +531,7 @@ async fn test_introspect_column_comment_and_row_estimate_postgres() {
         },
         None,
         Some("public"),
+        Deadline::default(),
     )
     .await
     .expect("introspect");

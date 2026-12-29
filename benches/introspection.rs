@@ -14,7 +14,7 @@
 )]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use plenum::{ConnectionConfig, DatabaseEngine};
+use plenum::{ConnectionConfig, DatabaseEngine, Deadline};
 
 #[cfg(feature = "sqlite")]
 use plenum::engine::sqlite::SqliteEngine;
@@ -50,6 +50,7 @@ fn bench_sqlite_introspection_simple(c: &mut Criterion) {
                 &IntrospectOperation::ListTables,
                 None,
                 None,
+                Deadline::default(),
             ));
             assert!(result.is_ok());
             result
@@ -121,6 +122,7 @@ fn bench_sqlite_introspection_complex(c: &mut Criterion) {
                 &IntrospectOperation::ListTables,
                 None,
                 None,
+                Deadline::default(),
             ));
             assert!(result.is_ok());
             result

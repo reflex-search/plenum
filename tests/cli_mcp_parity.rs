@@ -381,6 +381,14 @@ fn connect_tests_a_saved_connection_on_both_surfaces() {
     let cli = project.cli("connect", &json!({ "test": true, "connection": "next" }));
     assert_eq!(cli, project.mcp("connect", &json!({ "connection": "next" })));
     assert!(matches!(cli, Outcome::Data(_)), "{cli:?}");
+    let limited =
+        project.cli("connect", &json!({ "test": true, "connection": "next", "timeout_ms": 5000 }));
+    assert_eq!(cli, limited);
+    let limited = project.mcp("connect", &json!({ "connection": "next", "timeout_ms": 5000 }));
+    assert_eq!(cli, limited);
+    let refused = Outcome::Code("INVALID_INPUT".to_string());
+    assert_eq!(project.cli("connect", &json!({ "test": true, "timeout_ms": 0 })), refused);
+    assert_eq!(project.mcp("connect", &json!({ "timeout_ms": 0 })), refused);
     let missing = Outcome::Code("CONFIG_ERROR".to_string());
     assert_eq!(project.cli("connect", &json!({ "test": true, "connection": "gone" })), missing);
     assert_eq!(project.mcp("connect", &json!({ "connection": "gone" })), missing);
@@ -444,6 +452,7 @@ fn failures_carry_the_same_code() {
             "CONNECTION_FAILED",
         ),
         ("introspect", json!({}), "INVALID_INPUT"),
+        ("introspect", json!({ "list_tables": true, "timeout_ms": 0 }), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "list_views": true }), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "columns": true }), "INVALID_INPUT"),
         (
@@ -458,6 +467,11 @@ fn failures_carry_the_same_code() {
         ),
         ("connect", json!({ "save": "cloud", "engine": "sqlite" }), "INVALID_INPUT"),
         ("connect", json!({ "save": "local", "file": "x.db" }), "INVALID_INPUT"),
+        (
+            "connect",
+            json!({ "save": "local", "engine": "sqlite", "file": "x.db", "timeout_ms": 5000 }),
+            "INVALID_INPUT",
+        ),
     ] {
         project.both_fail(command, &arguments, code);
     }
@@ -734,7 +748,11 @@ fn connect_list_reads_the_config_of_the_given_project() {
         data["connections"].as_array().unwrap().iter().map(|c| &c["name"]).collect();
     assert_eq!(names, ["app", "next"]);
     assert_eq!(data["default"], "app");
-    for combined in [json!({ "list": true, "test": true }), json!({ "list": true, "name": "x" })] {
+    for combined in [
+        json!({ "list": true, "test": true }),
+        json!({ "list": true, "name": "x" }),
+        json!({ "list": true, "timeout_ms": 5000 }),
+    ] {
         assert_eq!(project.cli("connect", &combined), Outcome::Code("INVALID_INPUT".to_string()));
     }
 }
@@ -803,7 +821,7 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
                     database:string file:string password_env:string keychain_service:string \
                     keychain_account:string connection:string";
     let expected = BTreeMap::from([
-        ("connect", "save:string project_path:string name:string"),
+        ("connect", "save:string project_path:string name:string timeout_ms:number"),
         (
             "introspect",
             "dsn:string list_databases:boolean list_schemas:boolean list_tables:boolean \
@@ -811,7 +829,7 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
              target_database:string schema:string columns:boolean primary_key:boolean \
              foreign_keys:boolean indexes:boolean check_constraints:boolean \
              describe_schema:boolean diff_against:string \
-             diff_against_project_path:string",
+             diff_against_project_path:string timeout_ms:number",
         ),
         (
             "query",

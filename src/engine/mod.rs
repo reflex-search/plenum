@@ -12,6 +12,7 @@ use crate::error::PlenumError;
 use crate::error::Result;
 
 mod connection;
+mod deadline;
 #[cfg(any(feature = "sqlite", feature = "duckdb"))]
 mod file_access;
 mod query;
@@ -36,6 +37,7 @@ pub(crate) use connection::Right;
 pub use connection::{
     ConnectionConfig, ConnectionInfo, DatabaseType, SslMode, TlsConfig, WriteAccess,
 };
+pub use deadline::Deadline;
 #[cfg(any(
     feature = "sqlite",
     feature = "postgres",
@@ -54,10 +56,13 @@ pub use schema::{
 };
 
 /// A database engine. Every call opens its own connection and closes it before returning.
+///
+/// A deadline that passes while connecting is `CONNECTION_FAILED`, and `QUERY_TIMEOUT` afterwards.
 pub trait DatabaseEngine {
     /// Connect and report what was connected to.
     fn validate_connection(
         config: &ConnectionConfig,
+        deadline: Deadline,
     ) -> impl std::future::Future<Output = Result<ConnectionInfo>> + Send;
 
     /// Run one introspection operation.
@@ -70,6 +75,7 @@ pub trait DatabaseEngine {
         operation: &IntrospectOperation,
         database: Option<&str>,
         schema: Option<&str>,
+        deadline: Deadline,
     ) -> impl std::future::Future<Output = Result<IntrospectResult>> + Send;
 
     /// Execute checked SQL, binding `params` to the engine's native placeholders.
@@ -98,26 +104,33 @@ fn engine_not_enabled(engine: DatabaseType) -> PlenumError {
 ///
 /// # Errors
 /// Returns the engine's structured error, or `INVALID_INPUT` when it is not compiled in.
-pub async fn validate_connection(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+pub async fn validate_connection(
+    config: &ConnectionConfig,
+    deadline: Deadline,
+) -> Result<ConnectionInfo> {
     match config.engine {
         #[cfg(feature = "sqlite")]
-        DatabaseType::SQLite => sqlite::SqliteEngine::validate_connection(config).await,
+        DatabaseType::SQLite => sqlite::SqliteEngine::validate_connection(config, deadline).await,
         #[cfg(not(feature = "sqlite"))]
         DatabaseType::SQLite => Err(engine_not_enabled(DatabaseType::SQLite)),
         #[cfg(feature = "postgres")]
-        DatabaseType::Postgres => postgres::PostgresEngine::validate_connection(config).await,
+        DatabaseType::Postgres => {
+            postgres::PostgresEngine::validate_connection(config, deadline).await
+        }
         #[cfg(not(feature = "postgres"))]
         DatabaseType::Postgres => Err(engine_not_enabled(DatabaseType::Postgres)),
         #[cfg(feature = "mysql")]
-        DatabaseType::MySQL => mysql::MySqlEngine::validate_connection(config).await,
+        DatabaseType::MySQL => mysql::MySqlEngine::validate_connection(config, deadline).await,
         #[cfg(not(feature = "mysql"))]
         DatabaseType::MySQL => Err(engine_not_enabled(DatabaseType::MySQL)),
         #[cfg(feature = "duckdb")]
-        DatabaseType::DuckDB => duckdb::DuckDbEngine::validate_connection(config).await,
+        DatabaseType::DuckDB => duckdb::DuckDbEngine::validate_connection(config, deadline).await,
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
         #[cfg(feature = "clickhouse")]
-        DatabaseType::ClickHouse => clickhouse::ClickHouseEngine::validate_connection(config).await,
+        DatabaseType::ClickHouse => {
+            clickhouse::ClickHouseEngine::validate_connection(config, deadline).await
+        }
         #[cfg(not(feature = "clickhouse"))]
         DatabaseType::ClickHouse => Err(engine_not_enabled(DatabaseType::ClickHouse)),
     }
@@ -132,35 +145,38 @@ pub async fn introspect(
     operation: &IntrospectOperation,
     database: Option<&str>,
     schema: Option<&str>,
+    deadline: Deadline,
 ) -> Result<IntrospectResult> {
     match config.engine {
         #[cfg(feature = "sqlite")]
         DatabaseType::SQLite => {
-            sqlite::SqliteEngine::introspect(config, operation, database, schema).await
+            sqlite::SqliteEngine::introspect(config, operation, database, schema, deadline).await
         }
         #[cfg(not(feature = "sqlite"))]
         DatabaseType::SQLite => Err(engine_not_enabled(DatabaseType::SQLite)),
         #[cfg(feature = "postgres")]
         DatabaseType::Postgres => {
-            postgres::PostgresEngine::introspect(config, operation, database, schema).await
+            postgres::PostgresEngine::introspect(config, operation, database, schema, deadline)
+                .await
         }
         #[cfg(not(feature = "postgres"))]
         DatabaseType::Postgres => Err(engine_not_enabled(DatabaseType::Postgres)),
         #[cfg(feature = "mysql")]
         DatabaseType::MySQL => {
-            mysql::MySqlEngine::introspect(config, operation, database, schema).await
+            mysql::MySqlEngine::introspect(config, operation, database, schema, deadline).await
         }
         #[cfg(not(feature = "mysql"))]
         DatabaseType::MySQL => Err(engine_not_enabled(DatabaseType::MySQL)),
         #[cfg(feature = "duckdb")]
         DatabaseType::DuckDB => {
-            duckdb::DuckDbEngine::introspect(config, operation, database, schema).await
+            duckdb::DuckDbEngine::introspect(config, operation, database, schema, deadline).await
         }
         #[cfg(not(feature = "duckdb"))]
         DatabaseType::DuckDB => Err(engine_not_enabled(DatabaseType::DuckDB)),
         #[cfg(feature = "clickhouse")]
         DatabaseType::ClickHouse => {
-            clickhouse::ClickHouseEngine::introspect(config, operation, database, schema).await
+            clickhouse::ClickHouseEngine::introspect(config, operation, database, schema, deadline)
+                .await
         }
         #[cfg(not(feature = "clickhouse"))]
         DatabaseType::ClickHouse => Err(engine_not_enabled(DatabaseType::ClickHouse)),
@@ -370,15 +386,7 @@ mod tests {
         let caps = Capabilities::default();
         assert!(caps.max_rows.is_none());
         assert!(caps.max_bytes.is_none());
-        assert!(caps.timeout_ms.is_none());
-    }
-
-    #[test]
-    fn test_capabilities_new() {
-        let caps = Capabilities::new(Some(100), Some(5000));
-        assert_eq!(caps.max_rows, Some(100));
-        assert!(caps.max_bytes.is_none());
-        assert_eq!(caps.timeout_ms, Some(5000));
+        assert!(caps.deadline.left().is_none());
     }
 
     #[test]

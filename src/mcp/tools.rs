@@ -2,7 +2,7 @@
 //!
 //! This module turns tool arguments into the command's input and its result into a tool result.
 //! The rules live in [`crate::commands`], except what the server's own flags add: a lock on the
-//! bound connection, and ceilings on `query`.
+//! bound connection, and ceilings.
 
 use std::fmt::Display;
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -31,8 +31,7 @@ const CONNECT: &str = "Test a database connection, or save one. Without 'save': 
 
 const CONNECT_LOCKED: &str = "Test the one database connection this server uses: connect, return \
     server details, disconnect. The result's 'write_access' reports the rights of the database \
-    user: unless 'can_write' is false, advise a database user that cannot write. Takes no \
-    arguments.";
+    user: unless 'can_write' is false, advise a database user that cannot write.";
 
 const INTROSPECT: &str = "Read database structure. Give exactly one operation: list_databases, \
     list_schemas, list_tables, list_views, list_indexes, describe_schema, table or view. \
@@ -79,7 +78,7 @@ pub struct ServerFlags {
     pub ceilings: Ceilings,
 }
 
-/// Limits that every `query` call gets and none may exceed.
+/// Limits that every call gets and none may exceed.
 #[derive(Default, clap::Args)]
 pub struct Ceilings {
     /// Most rows a `query` call may ask for, and what it gets when it sets no `max_rows`
@@ -90,7 +89,7 @@ pub struct Ceilings {
     #[arg(long)]
     pub max_bytes: Option<NonZeroUsize>,
 
-    /// Longest timeout a `query` call may ask for, and what it gets when it sets no `timeout_ms`
+    /// Longest time limit a call may ask for, and what it gets when it sets no `timeout_ms`
     #[arg(long)]
     pub timeout_ms: Option<NonZeroU64>,
 }
@@ -99,7 +98,11 @@ impl Ceilings {
     fn apply(&self, input: &mut QueryInput) -> Result<()> {
         cap("max_rows", &mut input.max_rows, self.max_rows.map(NonZeroUsize::get))?;
         cap("max_bytes", &mut input.max_bytes, self.max_bytes.map(NonZeroUsize::get))?;
-        cap("timeout_ms", &mut input.timeout_ms, self.timeout_ms.map(NonZeroU64::get))
+        self.limit_time(&mut input.timeout_ms)
+    }
+
+    fn limit_time(&self, timeout_ms: &mut Option<u64>) -> Result<()> {
+        cap("timeout_ms", timeout_ms, self.timeout_ms.map(NonZeroU64::get))
     }
 
     /// Tell the agent each ceiling where it looks for the argument.
@@ -173,6 +176,7 @@ impl Tool {
                 "primary_key",
                 "schema",
                 "table",
+                "timeout_ms",
                 "view",
             ],
             Self::Query => &[
@@ -186,7 +190,7 @@ impl Tool {
                 "time_only",
                 "timeout_ms",
             ],
-            Self::Connect => &[],
+            Self::Connect => &["timeout_ms"],
         }
     }
 
@@ -244,9 +248,7 @@ impl Server {
         let mut schema = tool.schema()?;
         if let Some(properties) = schema["properties"].as_object_mut() {
             properties.retain(|name, _| self.takes(tool, name));
-            if tool == Tool::Query {
-                self.ceilings.describe(properties);
-            }
+            self.ceilings.describe(properties);
         }
         Ok(json!({
             "name": tool.name(),
@@ -286,9 +288,17 @@ impl Server {
 
     async fn run(&self, tool: Tool, arguments: Map<String, Value>) -> Result<String> {
         match tool {
-            Tool::Connect => data(connect::run(self.parse(tool, arguments)?, &self.binding).await),
+            Tool::Connect => {
+                let mut input: ConnectInput = self.parse(tool, arguments)?;
+                if input.save.is_none() {
+                    self.ceilings.limit_time(&mut input.timeout_ms)?;
+                }
+                data(connect::run(input, &self.binding).await)
+            }
             Tool::Introspect => {
-                data(introspect::run(self.parse(tool, arguments)?, &self.binding).await)
+                let mut input: IntrospectInput = self.parse(tool, arguments)?;
+                self.ceilings.limit_time(&mut input.timeout_ms)?;
+                data(introspect::run(input, &self.binding).await)
             }
             Tool::Query => {
                 let mut input = self.parse(tool, arguments)?;

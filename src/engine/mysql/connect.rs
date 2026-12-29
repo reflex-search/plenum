@@ -7,7 +7,7 @@ use mysql_async::{ClientIdentity, Conn, OptsBuilder, SslOpts};
 
 use super::error::{connection_error, engine_error};
 use super::sql;
-use crate::engine::{ConnectionConfig, SslMode, TlsConfig};
+use crate::engine::{ConnectionConfig, Deadline, SslMode, TlsConfig};
 use crate::error::{PlenumError, Result};
 
 /// How long closing may take when the server is still busy with an abandoned query.
@@ -17,15 +17,17 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 const DRAIN_LIMIT: Duration = Duration::from_millis(50);
 
 /// Open a connection whose session is read-only. Pass it to [`close`] on every path.
-pub(super) async fn open(config: &ConnectionConfig) -> Result<Conn> {
-    let mut conn = Conn::new(build_options(config)?)
-        .await
-        .map_err(|e| connection_error("connect to MySQL", &e))?;
-    let read_only = conn
-        .query_drop(sql::SET_SESSION_READ_ONLY)
-        .await
-        .map_err(|e| engine_error("enforce session read-only mode", &e));
-    match read_only {
+pub(super) async fn open(config: &ConnectionConfig, deadline: Deadline) -> Result<Conn> {
+    let options = build_options(config)?;
+    let login =
+        async { Conn::new(options).await.map_err(|e| connection_error("connect to MySQL", &e)) };
+    let mut conn = deadline.connect(login).await?;
+    let read_only = async {
+        conn.query_drop(sql::SET_SESSION_READ_ONLY)
+            .await
+            .map_err(|e| engine_error("enforce session read-only mode", &e))
+    };
+    match deadline.connect(read_only).await {
         Ok(()) => Ok(conn),
         Err(e) => close(conn, Err(e)).await,
     }

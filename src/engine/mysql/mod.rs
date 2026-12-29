@@ -18,7 +18,7 @@ use self::error::connection_error;
 use self::values::column;
 use crate::capability::ReadOnlySql;
 use crate::engine::{
-    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, Deadline,
     IntrospectOperation, IntrospectResult, QueryResult,
 };
 use crate::error::{PlenumError, Result};
@@ -27,10 +27,13 @@ use crate::error::{PlenumError, Result};
 pub struct MySqlEngine;
 
 impl DatabaseEngine for MySqlEngine {
-    async fn validate_connection(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+    async fn validate_connection(
+        config: &ConnectionConfig,
+        deadline: Deadline,
+    ) -> Result<ConnectionInfo> {
         require_mysql(config)?;
-        let mut conn = connect::open(config).await?;
-        let info = server_info(&mut conn).await;
+        let mut conn = connect::open(config, deadline).await?;
+        let info = deadline.connect(server_info(&mut conn)).await;
         connect::close(conn, info).await
     }
 
@@ -39,14 +42,19 @@ impl DatabaseEngine for MySqlEngine {
         operation: &IntrospectOperation,
         database: Option<&str>,
         schema: Option<&str>,
+        deadline: Deadline,
     ) -> Result<IntrospectResult> {
         require_mysql(config)?;
         let mut config = config.clone();
         if let Some(database) = database {
             config.database = Some(database.to_string());
         }
-        let mut conn = connect::open(&config).await?;
-        let result = introspect::run(&mut conn, operation, schema).await;
+        let mut conn = connect::open(&config, deadline).await?;
+        let work = async {
+            query::limit_server(&mut conn, deadline).await?;
+            introspect::run(&mut conn, operation, schema).await
+        };
+        let result = deadline.work(work).await;
         connect::close(conn, result).await
     }
 
@@ -63,7 +71,7 @@ impl DatabaseEngine for MySqlEngine {
                 sql.engine()
             )));
         }
-        let mut conn = connect::open(config).await?;
+        let mut conn = connect::open(config, caps.deadline).await?;
         let result = query::run(&mut conn, sql, params, caps).await;
         if query::left_early(&result) {
             connect::abandon(conn).await;

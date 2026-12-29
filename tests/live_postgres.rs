@@ -1646,6 +1646,10 @@ fn postgres16_query_timeout_via_pg_sleep() {
     assert_matches_schema(&envelope, "error_envelope.json");
     assert_error_code(&envelope, "QUERY_TIMEOUT");
 
+    let (code, stdout) =
+        run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-tables", "--timeout-ms", "60000"]);
+    assert_eq!(code, 0, "introspection takes a time limit, stdout={stdout}");
+
     let _ = std::fs::remove_dir_all(&home);
 }
 

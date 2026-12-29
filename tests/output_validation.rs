@@ -24,7 +24,7 @@
 )]
 #![cfg(feature = "sqlite")]
 
-use plenum::{Capabilities, ConnectionConfig, ErrorEnvelope, Metadata, SuccessEnvelope};
+use plenum::{Capabilities, ConnectionConfig, Deadline, ErrorEnvelope, Metadata, SuccessEnvelope};
 
 #[cfg(feature = "sqlite")]
 use std::path::PathBuf;
@@ -328,8 +328,14 @@ async fn test_real_introspect_output_is_valid_json() {
     let temp_file = create_test_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    let result =
-        plenum::engine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = plenum::engine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok());
 
     let envelope = SuccessEnvelope::new("sqlite", "introspect", result.unwrap(), Metadata::new(50));
@@ -354,7 +360,7 @@ async fn test_truncated_result_signals_rows_truncated_true() {
     let caps = Capabilities {
         max_rows: Some(1),
         max_bytes: None,
-        timeout_ms: None,
+        deadline: Deadline::default(),
         offset: None,
         explain_format: None,
     };
@@ -414,7 +420,7 @@ async fn test_pagination_with_offset_returns_disjoint_pages() {
     let caps_p1 = Capabilities {
         max_rows: Some(1),
         max_bytes: None,
-        timeout_ms: None,
+        deadline: Deadline::default(),
         offset: None,
         explain_format: None,
     };
@@ -428,7 +434,7 @@ async fn test_pagination_with_offset_returns_disjoint_pages() {
     let caps_p2 = Capabilities {
         max_rows: Some(1),
         max_bytes: None,
-        timeout_ms: None,
+        deadline: Deadline::default(),
         offset: Some(1),
         explain_format: None,
     };

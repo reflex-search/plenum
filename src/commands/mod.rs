@@ -16,8 +16,8 @@ use schemars::schema::{InstanceType, Schema, SchemaObject};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::engine::DatabaseType;
-use crate::error::PlenumError;
+use crate::engine::{ConnectionConfig, DatabaseType, Deadline};
+use crate::error::{PlenumError, Result};
 use crate::output::Metadata;
 
 /// What a command returns.
@@ -47,6 +47,27 @@ fn failed_on(engine: DatabaseType) -> impl Fn(PlenumError) -> Failure {
 
 fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Start the clock of a call.
+fn start_deadline(timeout_ms: Option<u64>) -> Result<Deadline> {
+    if timeout_ms == Some(0) {
+        return Err(PlenumError::invalid_input("'timeout_ms' must be at least 1"));
+    }
+    Ok(Deadline::after(timeout_ms))
+}
+
+/// Run `lookup` on a thread of its own, so that the deadline also ends the wait for a password
+/// command or the keychain. What it waits for is left to end by itself.
+async fn find_connection(
+    deadline: Deadline,
+    lookup: impl FnOnce() -> Result<ConnectionConfig> + Send + 'static,
+) -> Result<ConnectionConfig> {
+    let found = tokio::task::spawn_blocking(lookup);
+    let found = async {
+        found.await.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked.into_panic()))
+    };
+    deadline.connect(found).await
 }
 
 /// Parse a CLI value into the same enum that serde parses from MCP arguments.

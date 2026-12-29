@@ -10,13 +10,13 @@ mod values;
 use duckdb::{AccessMode, Config, Connection};
 use std::fmt::Display;
 use std::future::{ready, Future};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::capability::ReadOnlySql;
 use crate::engine::file_access::write_access;
 use crate::engine::{
-    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, ExplainFormat,
-    IntrospectOperation, IntrospectResult, QueryResult,
+    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, Deadline,
+    ExplainFormat, IntrospectOperation, IntrospectResult, QueryResult,
 };
 use crate::error::{PlenumError, Result};
 use timer::Timer;
@@ -29,8 +29,9 @@ const DEFAULT_SCHEMA: &str = "main";
 impl DatabaseEngine for DuckDbEngine {
     fn validate_connection(
         config: &ConnectionConfig,
+        deadline: Deadline,
     ) -> impl Future<Output = Result<ConnectionInfo>> + Send {
-        ready(connection_info(config))
+        ready(connection_info(config, deadline))
     }
 
     fn introspect(
@@ -38,8 +39,9 @@ impl DatabaseEngine for DuckDbEngine {
         operation: &IntrospectOperation,
         database: Option<&str>,
         schema: Option<&str>,
+        deadline: Deadline,
     ) -> impl Future<Output = Result<IntrospectResult>> + Send {
-        ready(introspect(config, operation, database, schema))
+        ready(introspect(config, operation, database, schema, deadline))
     }
 
     fn execute(
@@ -52,12 +54,13 @@ impl DatabaseEngine for DuckDbEngine {
     }
 }
 
-fn connection_info(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+fn connection_info(config: &ConnectionConfig, deadline: Deadline) -> Result<ConnectionInfo> {
     let path = database_path(config)?;
-    let version: String =
-        open(path, config.isolated)?.query_row(sql::VERSION, [], |row| row.get(0)).map_err(
-            |e| PlenumError::connection_failed(format!("Failed to query DuckDB version: {e}")),
-        )?;
+    let conn = open(path, config.isolated)?;
+    let _timer = start_timer(&conn, deadline)?;
+    let version: String = conn.query_row(sql::VERSION, [], |row| row.get(0)).map_err(|e| {
+        PlenumError::connection_failed(format!("Failed to query DuckDB version: {e}"))
+    })?;
     let file_name = std::path::Path::new(path).file_name().and_then(|name| name.to_str());
 
     Ok(ConnectionInfo {
@@ -74,6 +77,7 @@ fn introspect(
     operation: &IntrospectOperation,
     database: Option<&str>,
     schema: Option<&str>,
+    deadline: Deadline,
 ) -> Result<IntrospectResult> {
     let path = database_path(config)?;
     if database.is_some() {
@@ -81,7 +85,9 @@ fn introspect(
             "DuckDB does not support --database parameter (use a different connection config to target a different database file)",
         ));
     }
-    introspect::run(&open(path, config.isolated)?, operation, schema.unwrap_or(DEFAULT_SCHEMA))
+    let conn = open(path, config.isolated)?;
+    let _timer = start_timer(&conn, deadline)?;
+    deadline.interrupted(introspect::run(&conn, operation, schema.unwrap_or(DEFAULT_SCHEMA)))
 }
 
 fn execute(
@@ -99,13 +105,7 @@ fn execute(
     }
 
     let conn = open(path, config.isolated)?;
-    let _timer = caps
-        .timeout_ms
-        .map(|ms| {
-            let handle = conn.interrupt_handle();
-            Timer::start(Duration::from_millis(ms), move || handle.interrupt())
-        })
-        .transpose()?;
+    let _timer = start_timer(&conn, caps.deadline)?;
 
     let start = Instant::now();
     let mut result = if caps.explain_format == Some(ExplainFormat::Structured) {
@@ -124,6 +124,12 @@ fn execute(
     };
     result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(result)
+}
+
+fn start_timer(conn: &Connection, deadline: Deadline) -> Result<Option<Timer>> {
+    let Some(left) = deadline.left() else { return Ok(None) };
+    let handle = conn.interrupt_handle();
+    Timer::start(left, move || handle.interrupt()).map(Some)
 }
 
 fn database_path(config: &ConnectionConfig) -> Result<&str> {
@@ -186,7 +192,7 @@ mod tests {
     #[tokio::test]
     async fn test_validate_connection_memory() {
         let config = ConnectionConfig::duckdb(":memory:".into());
-        let result = DuckDbEngine::validate_connection(&config).await;
+        let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_ok(), "validate failed: {:?}", result.err());
 
         let info = result.unwrap();
@@ -201,7 +207,7 @@ mod tests {
         let mut config = ConnectionConfig::duckdb(":memory:".into());
         config.engine = DatabaseType::SQLite;
 
-        let result = DuckDbEngine::validate_connection(&config).await;
+        let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Expected DuckDB engine"));
     }
@@ -220,7 +226,7 @@ mod tests {
             database: None,
         };
 
-        let result = DuckDbEngine::validate_connection(&config).await;
+        let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("DuckDB requires 'file' parameter"));
     }
@@ -229,7 +235,7 @@ mod tests {
     async fn test_validate_connection_nonexistent_file() {
         let config =
             ConnectionConfig::duckdb(std::env::temp_dir().join("plenum_no_such_file.duckdb"));
-        let result = DuckDbEngine::validate_connection(&config).await;
+        let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().error_code(), "CONNECTION_FAILED");
     }

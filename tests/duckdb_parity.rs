@@ -16,7 +16,7 @@
 
 use plenum::engine::duckdb::DuckDbEngine;
 use plenum::engine::{IntrospectOperation, IntrospectResult, TableFields};
-use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
+use plenum::{Capabilities, ConnectionConfig, DatabaseEngine, Deadline};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -188,7 +188,7 @@ fn get_col<'a>(cols: &[String], row: &'a [serde_json::Value], name: &str) -> &'a
 async fn parity_connect_valid_path() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result = DuckDbEngine::validate_connection(&config).await;
+    let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "validate_connection failed: {:?}", result.err());
     let info = result.unwrap();
     assert!(!info.database_version.is_empty(), "database_version must not be empty");
@@ -203,7 +203,7 @@ async fn parity_connect_valid_path() {
 async fn parity_connect_nonexistent_file() {
     let path = PathBuf::from("/nonexistent/plenum_parity_test.duckdb");
     let config = ConnectionConfig::duckdb(path);
-    let result = DuckDbEngine::validate_connection(&config).await;
+    let result = DuckDbEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err(), "expected connection failure for nonexistent path");
     let err = result.unwrap_err();
     assert_eq!(
@@ -218,8 +218,14 @@ async fn parity_connect_nonexistent_file() {
 async fn parity_introspect_list_tables() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result =
-        DuckDbEngine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok(), "ListTables failed: {:?}", result.err());
     let IntrospectResult::TableList { tables } = result.unwrap() else {
         panic!("Expected TableList variant");
@@ -245,6 +251,7 @@ async fn parity_introspect_type_matrix_columns_and_types() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "TableDetails(type_matrix) failed: {:?}", result.err());
@@ -294,6 +301,7 @@ async fn parity_introspect_customers_pk_and_unique_index() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(customers) failed");
@@ -324,6 +332,7 @@ async fn parity_introspect_orders_composite_pk_and_fk() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(orders) failed");
@@ -361,6 +370,7 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(order_items) failed");
@@ -392,8 +402,14 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
 async fn parity_introspect_list_views() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result =
-        DuckDbEngine::introspect(&config, &IntrospectOperation::ListViews, None, None).await;
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListViews,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok(), "ListViews failed: {:?}", result.err());
     let IntrospectResult::ViewList { views } = result.unwrap() else {
         panic!("Expected ViewList variant");
@@ -414,6 +430,7 @@ async fn parity_introspect_view_details() {
         &IntrospectOperation::ViewDetails { name: "v_order_totals".to_string() },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "ViewDetails failed: {:?}", result.err());
@@ -439,6 +456,7 @@ async fn parity_introspect_list_indexes_for_table() {
         &IntrospectOperation::ListIndexes { table: Some("order_items".to_string()) },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "ListIndexes(order_items) failed: {:?}", result.err());
@@ -457,15 +475,27 @@ async fn parity_introspect_list_schemas_and_databases() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
 
-    let result = DuckDbEngine::introspect(&config, &IntrospectOperation::ListSchemas, None, None)
-        .await
-        .expect("ListSchemas failed");
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListSchemas,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .expect("ListSchemas failed");
     let IntrospectResult::SchemaList { schemas } = result else { panic!("Expected SchemaList") };
     assert!(schemas.contains(&"main".to_string()), "main schema must be listed; got {schemas:?}");
 
-    let result = DuckDbEngine::introspect(&config, &IntrospectOperation::ListDatabases, None, None)
-        .await
-        .expect("ListDatabases failed");
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListDatabases,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .expect("ListDatabases failed");
     let IntrospectResult::DatabaseList { databases } = result else {
         panic!("Expected DatabaseList")
     };
@@ -479,12 +509,24 @@ async fn parity_introspect_stable_json_shape() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
 
-    let r1 = DuckDbEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
-    let r2 = DuckDbEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
+    let r1 = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
+    let r2 = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
 
     let j1 = serde_json::to_string(&r1).expect("serialize r1");
     let j2 = serde_json::to_string(&r2).expect("serialize r2");
@@ -904,7 +946,7 @@ async fn parity_safety_offset_pagination() {
 async fn parity_safety_timeout_ms_completes_fast_query() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let caps = Capabilities { timeout_ms: Some(5000), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(5000)), ..Capabilities::default() };
     let result =
         plenum::engine::execute_sql(&config, "SELECT count(*) FROM customers", &[], &caps).await;
     assert!(result.is_ok(), "fast query must complete within 5 s timeout: {:?}", result.err());
@@ -914,7 +956,7 @@ async fn parity_safety_timeout_ms_completes_fast_query() {
 #[tokio::test]
 async fn parity_safety_timeout_ms_interrupts_long_query() {
     let config = ConnectionConfig::duckdb(":memory:".into());
-    let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(50)), ..Capabilities::default() };
     let sql = "SELECT max(a.range * b.range + a.range) \
                FROM range(200000) a, range(200000) b";
     let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await;
@@ -955,9 +997,15 @@ async fn parity_envelope_query_result_json_shape() {
 async fn parity_envelope_introspect_result_json_shape() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result = DuckDbEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .expect("ListTables failed");
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .expect("ListTables failed");
 
     let json = serde_json::to_value(&result).expect("IntrospectResult must serialize to JSON");
     assert!(json.get("type").is_some(), "IntrospectResult must have 'type' tag");
@@ -987,7 +1035,7 @@ async fn parity_envelope_deterministic_excluding_execution_ms() {
 #[tokio::test]
 async fn parity_envelope_error_has_code_and_message() {
     let config = ConnectionConfig::duckdb(PathBuf::from("/does/not/exist.duckdb"));
-    let err = DuckDbEngine::validate_connection(&config).await.unwrap_err();
+    let err = DuckDbEngine::validate_connection(&config, Deadline::default()).await.unwrap_err();
     assert!(!err.error_code().is_empty(), "error must have a non-empty error_code");
     assert!(!err.message().is_empty(), "error must have a non-empty message");
 }
@@ -1006,7 +1054,9 @@ async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableIn
     let operation =
         IntrospectOperation::TableDetails { name: name.to_string(), fields: TableFields::all() };
     let IntrospectResult::TableDetails { table } =
-        DuckDbEngine::introspect(config, &operation, None, None).await.expect("TableDetails")
+        DuckDbEngine::introspect(config, &operation, None, None, Deadline::default())
+            .await
+            .expect("TableDetails")
     else {
         panic!("Expected TableDetails variant");
     };
@@ -1041,7 +1091,9 @@ async fn introspect_reports_hostile_table_column_and_view_names_exactly() {
 
         let operation = IntrospectOperation::ViewDetails { name: format!("v {name}") };
         let IntrospectResult::ViewDetails { view } =
-            DuckDbEngine::introspect(&config, &operation, None, None).await.expect("ViewDetails")
+            DuckDbEngine::introspect(&config, &operation, None, None, Deadline::default())
+                .await
+                .expect("ViewDetails")
         else {
             panic!("Expected ViewDetails variant");
         };
@@ -1084,7 +1136,8 @@ async fn error_text_quoting_the_word_interrupt_is_not_a_timeout() {
 #[tokio::test]
 async fn huge_timeout_does_not_panic() {
     let config = ConnectionConfig::duckdb(":memory:".into());
-    let caps = Capabilities { timeout_ms: Some(u64::MAX), ..Capabilities::default() };
+    let caps =
+        Capabilities { deadline: Deadline::after(Some(u64::MAX)), ..Capabilities::default() };
     let result = plenum::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
     assert_eq!(result.expect("query").rows.len(), 1);
 }
@@ -1096,7 +1149,10 @@ fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
         let (done, outcome) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let config = ConnectionConfig::duckdb(":memory:".into());
-            let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
+            let caps = Capabilities {
+                deadline: Deadline::after(Some(timeout_ms)),
+                ..Capabilities::default()
+            };
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let _ =
                 done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)));
@@ -1158,8 +1214,14 @@ async fn enums_checks_and_generated_columns_are_reported() {
 async fn describe_schema_holds_every_table_and_view_in_full() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::duckdb(path.clone());
-    let result =
-        DuckDbEngine::introspect(&config, &IntrospectOperation::DescribeSchema, None, None).await;
+    let result = DuckDbEngine::introspect(
+        &config,
+        &IntrospectOperation::DescribeSchema,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     let IntrospectResult::SchemaDetails { tables, views } = result.expect("DescribeSchema") else {
         panic!("Expected SchemaDetails variant");
     };
@@ -1186,4 +1248,23 @@ fn duckdb_has_no_partial_indexes() {
         .execute_batch("CREATE UNIQUE INDEX ix ON t(a) WHERE b > 1")
         .expect_err("partial index");
     assert!(error.to_string().to_lowercase().contains("partial"), "{error}");
+}
+
+#[tokio::test]
+async fn introspection_is_interrupted_at_the_deadline() {
+    use std::fmt::Write;
+
+    let path = fixture_path("many_tables");
+    let mut tables = String::new();
+    for table in 0..400 {
+        write!(tables, "CREATE TABLE t{table} (id INTEGER PRIMARY KEY, name VARCHAR);").unwrap();
+    }
+    duckdb::Connection::open(&path).and_then(|db| db.execute_batch(&tables)).expect("create");
+    let config = ConnectionConfig::duckdb(path.clone());
+    let deadline = Deadline::after(Some(1));
+    let whole = IntrospectOperation::DescribeSchema;
+    let result = DuckDbEngine::introspect(&config, &whole, None, None, deadline).await;
+    let error = result.expect_err("400 tables take longer than 1 ms");
+    assert_eq!(error.error_code(), "QUERY_TIMEOUT", "{error}");
+    let _ = std::fs::remove_file(&path);
 }

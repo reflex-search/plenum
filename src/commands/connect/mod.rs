@@ -10,9 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::connection::{Binding, ConnectionFields, ExplicitConnection, Selection};
-use super::{elapsed_ms, failed_on, Failure, Reply};
+use super::{elapsed_ms, failed_on, find_connection, start_deadline, Failure, Reply};
 use crate::config::{self, ConfigLocation, StoredConnection};
-use crate::engine::{self, ConnectionInfo, DatabaseType};
+use crate::engine::{self, ConnectionInfo, DatabaseType, Deadline};
 use crate::error::{PlenumError, Result};
 use crate::output::{ConnectSaveResult, McpStanza, Metadata};
 
@@ -52,6 +52,10 @@ pub struct ConnectInput {
     #[serde(skip)]
     #[schemars(skip)]
     pub test: bool,
+
+    /// Time limit of a test in milliseconds, at least 1 (default: none).
+    #[arg(long)]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Deserialize, JsonSchema)]
@@ -123,8 +127,12 @@ type Outcome = std::result::Result<Reply<ConnectData>, Failure>;
 pub async fn run(input: ConnectInput, binding: &Binding) -> Outcome {
     let binding = binding.in_project(input.project_path);
     let Some(location) = input.save else {
-        return test(input.connection, input.name, input.fields, &binding).await;
+        let deadline = start_deadline(input.timeout_ms)?;
+        return test(input.connection, input.name, input.fields, binding, deadline).await;
     };
+    if input.timeout_ms.is_some() {
+        return Err(limits_only_a_test().into());
+    }
     if input.connection.is_some() {
         return Err(PlenumError::invalid_input(
             "'connection' selects a saved connection to test. To save one, call it 'name' and \
@@ -137,11 +145,16 @@ pub async fn run(input: ConnectInput, binding: &Binding) -> Outcome {
     Ok(save(start, input.name, &binding, connection.into(), location)?)
 }
 
+fn limits_only_a_test() -> PlenumError {
+    PlenumError::invalid_input("'timeout_ms' limits only a test of the connection. Leave it out")
+}
+
 async fn test(
     connection: Option<String>,
     name: Option<String>,
     fields: ConnectionFields,
-    binding: &Binding,
+    binding: Binding,
+    deadline: Deadline,
 ) -> Outcome {
     let start = Instant::now();
     if connection.is_some() && name.is_some() {
@@ -151,8 +164,9 @@ async fn test(
         .into());
     }
     let selection = Selection { connection: connection.or(name), fields, ..Selection::default() };
-    let config = selection.resolve(binding)?;
-    let info = engine::validate_connection(&config).await.map_err(failed_on(config.engine))?;
+    let config = find_connection(deadline, move || selection.resolve(&binding)).await?;
+    let info =
+        engine::validate_connection(&config, deadline).await.map_err(failed_on(config.engine))?;
     Ok(Reply {
         engine: Some(config.engine),
         data: ConnectData::Tested(info),

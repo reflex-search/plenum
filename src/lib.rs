@@ -30,7 +30,7 @@ pub use config::{
 };
 pub use engine::{
     apply_byte_budget, Capabilities, CheckConstraintInfo, ColumnChange, ColumnInfo,
-    ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, DefinitionChange,
+    ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, Deadline, DefinitionChange,
     ExplainFormat, ExplainPlanNode, ForeignKeyInfo, IndexInfo, IndexSummary, IntrospectResult,
     PrimaryKeyChange, QueryResult, SchemaDiff, SchemaInfo, TableDiff, TableInfo, TimeOnlyResult,
     ViewDiff, ViewInfo, WriteAccess,

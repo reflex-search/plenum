@@ -1,6 +1,6 @@
 //! Checked statements, their limits and their results.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::connect::Session;
 use super::error::query_error;
@@ -18,17 +18,7 @@ pub(super) async fn run(
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     let start = Instant::now();
-    let work = dispatch(session, statement, params, caps);
-    let mut result = if let Some(limit) = caps.timeout_ms.map(Duration::from_millis) {
-        tokio::time::timeout(limit, work).await.map_err(|_| {
-            PlenumError::query_timeout(format!(
-                "Query exceeded the client-side timeout of {}ms",
-                limit.as_millis()
-            ))
-        })??
-    } else {
-        work.await?
-    };
+    let mut result = caps.deadline.work(dispatch(session, statement, params, caps)).await?;
     result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(result)
 }
@@ -41,7 +31,7 @@ async fn dispatch(
 ) -> Result<QueryResult> {
     let mut floats = params::Floats::default();
     let params = params::bind(&statement.clickhouse_placeholders(), params, &mut floats)?;
-    let limit = caps.timeout_ms.map(Duration::from_millis);
+    let limit = caps.deadline.left();
     if let Some(numbers) = floats.as_parameters() {
         let mut answer =
             session.rows(sql::READ_FLOATS, &numbers, limit).await.map_err(|e| query_error(&e))?;

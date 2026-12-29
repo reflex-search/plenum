@@ -12,8 +12,8 @@ use crate::capability::ReadOnlySql;
 use crate::engine::{Capabilities, ExplainFormat, QueryResult};
 use crate::error::{PlenumError, Result};
 
-/// The client waits this much longer than the server's own `statement_timeout`.
-const CLIENT_TIMEOUT_GRACE: Duration = Duration::from_secs(5);
+/// The second limit, on the side that should not end the work, is this much later.
+const TIMEOUT_GRACE: Duration = Duration::from_secs(5);
 
 pub(super) async fn run(
     client: &mut Client,
@@ -21,34 +21,39 @@ pub(super) async fn run(
     params: &[serde_json::Value],
     caps: &Capabilities,
 ) -> Result<QueryResult> {
-    let timeout = caps.timeout_ms.map(Duration::from_millis);
-    if let Some(limit) = timeout {
-        client
-            .execute(&sql::set_statement_timeout(limit), &[])
-            .await
-            .map_err(|e| engine_error("set statement_timeout", &e))?;
-    }
-
-    let start = Instant::now();
-    let deadline = timeout.and_then(|limit| start.checked_add(limit));
-    let work = dispatch(client, statement, params, caps, deadline);
-    let mut result = if let Some(limit) = timeout {
-        let backstop = client_deadline(limit);
-        tokio::time::timeout(backstop, work).await.map_err(|_| {
-            PlenumError::query_timeout(format!(
-                "Client-side timeout of {}ms exceeded (server-side statement_timeout should have fired first)",
-                backstop.as_millis()
-            ))
-        })??
-    } else {
-        work.await?
+    let Some(left) = caps.deadline.left() else {
+        return timed(client, statement, params, caps).await;
     };
-    result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(result)
+    caps.deadline.work(limit_server(client, left)).await?;
+    let work = timed(client, statement, params, caps);
+    tokio::time::timeout(with_grace(left), work).await.unwrap_or_else(|_| {
+        Err(PlenumError::query_timeout(format!(
+            "No answer {}ms after the time ran out (server-side statement_timeout should have fired first)",
+            TIMEOUT_GRACE.as_millis()
+        )))
+    })
 }
 
-pub(super) fn client_deadline(server_limit: Duration) -> Duration {
-    server_limit.saturating_add(CLIENT_TIMEOUT_GRACE)
+pub(super) const fn with_grace(limit: Duration) -> Duration {
+    limit.saturating_add(TIMEOUT_GRACE)
+}
+
+/// Let the server cancel each later statement that takes longer than `limit`.
+pub(super) async fn limit_server(client: &Client, limit: Duration) -> Result<()> {
+    let set = client.execute(&sql::set_statement_timeout(limit), &[]).await;
+    set.map(|_| ()).map_err(|e| engine_error("set statement_timeout", &e))
+}
+
+async fn timed(
+    client: &mut Client,
+    statement: &ReadOnlySql,
+    params: &[serde_json::Value],
+    caps: &Capabilities,
+) -> Result<QueryResult> {
+    let start = Instant::now();
+    let mut result = dispatch(client, statement, params, caps).await?;
+    result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok(result)
 }
 
 async fn dispatch(
@@ -56,10 +61,9 @@ async fn dispatch(
     statement: &ReadOnlySql,
     params: &[serde_json::Value],
     caps: &Capabilities,
-    deadline: Option<Instant>,
 ) -> Result<QueryResult> {
     if caps.explain_format != Some(ExplainFormat::Structured) {
-        return fetch(client, statement.as_str(), params, caps, deadline).await;
+        return fetch(client, statement.as_str(), params, caps).await;
     }
     let explained = statement.explained_statement().ok_or_else(|| {
         PlenumError::invalid_input(
@@ -76,7 +80,6 @@ async fn fetch(
     query: &str,
     params: &[serde_json::Value],
     caps: &Capabilities,
-    deadline: Option<Instant>,
 ) -> Result<QueryResult> {
     let statement = client.prepare(query).await.map_err(|e| query_error("prepare query", &e))?;
     let types = statement.params();
@@ -105,5 +108,5 @@ async fn fetch(
         return Ok(QueryResult { rows_affected: Some(affected), ..QueryResult::default() });
     }
 
-    cursor::read(client, &statement, &params, caps, deadline).await
+    cursor::read(client, &statement, &params, caps).await
 }

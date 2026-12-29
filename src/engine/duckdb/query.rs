@@ -56,7 +56,7 @@ fn is_interrupt(e: &duckdb::Error) -> bool {
 mod tests {
     use super::*;
     use crate::engine::duckdb::tests::fixture_path;
-    use crate::engine::{ConnectionConfig, ExplainFormat};
+    use crate::engine::{ConnectionConfig, Deadline, ExplainFormat};
 
     #[tokio::test]
     async fn test_execute_select_query() {
@@ -260,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn test_execute_server_side_timeout_interrupt() {
         let config = ConnectionConfig::duckdb(":memory:".into());
-        let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
+        let caps = Capabilities { deadline: Deadline::after(Some(50)), ..Capabilities::default() };
         let sql = "SELECT max(a.range * b.range + a.range) \
                    FROM range(200000) a, range(200000) b";
 
