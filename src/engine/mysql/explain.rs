@@ -3,15 +3,16 @@
 use mysql_async::Conn;
 use serde_json::Value;
 
-use super::query::run_text;
+use super::query::run_statement;
 use super::sql;
 use crate::engine::{Capabilities, ExplainPlanNode};
 use crate::error::{PlenumError, Result};
 
 pub(super) async fn structured(conn: &mut Conn, statement: &str) -> Result<ExplainPlanNode> {
-    let explained = run_text(
+    let explained = run_statement(
         conn,
         &sql::explain_json(statement),
+        Vec::new(),
         "execute EXPLAIN FORMAT=JSON",
         &Capabilities::default(),
     )

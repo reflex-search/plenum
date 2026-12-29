@@ -946,8 +946,7 @@ mysql_matrix!(
     introspect_list_databases
 );
 
-/// Plain SELECT over seeded data: exact rows, exact order, exact meta. The
-/// text protocol returns every value as a JSON string.
+/// Plain SELECT over seeded data: exact rows, exact order, exact meta.
 fn query_select_returns_exact_rows(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
@@ -961,9 +960,9 @@ fn query_select_returns_exact_rows(dsn_var: &str, tag: &str) {
     assert_eq!(
         envelope.pointer("/data/rows"),
         Some(&serde_json::json!([
-            ["1", "Ada Lovelace", "ada@example.com"],
-            ["2", "Grace Hopper 🌟", "grace@example.com"],
-            ["3", "Annie Easley", "annie@example.com"]
+            [1, "Ada Lovelace", "ada@example.com"],
+            [2, "Grace Hopper 🌟", "grace@example.com"],
+            [3, "Annie Easley", "annie@example.com"]
         ])),
         "rows: {envelope}"
     );
@@ -981,8 +980,112 @@ mysql_matrix!(
     query_select_returns_exact_rows
 );
 
+/// Run `sql` once as it is and once with a bound parameter: the rows must be the same.
+fn rows_with_and_without_a_param(home: &Path, dsn: &str, sql: &str) -> Value {
+    let literal = query_ok(home, dsn, &format!("{sql} HAVING 1 = 1"))["data"].take();
+    let bound = limited(home, dsn, &format!("{sql} HAVING 1 = ?"), &["--param=1"]);
+    assert_eq!(literal["columns"], bound["data"]["columns"], "{sql}: {bound}");
+    assert_eq!(literal["rows"], bound["data"]["rows"], "{sql}");
+    literal["rows"].clone()
+}
+
+/// The column's type decides the JSON type of a value, with or without parameters. A `FLOAT` keeps
+/// every digit, where the text protocol would send six. Bytes that are text stay text.
+fn query_values_do_not_depend_on_params(dsn_var: &str, tag: &str) {
+    use serde_json::json;
+
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    let rows = rows_with_and_without_a_param(&home, &dsn, "SELECT * FROM type_matrix");
+    let expected: Value = serde_json::from_str(
+        r#"[
+        [1, 127, 32767, 8388607, 2147483647, 9223372036854775807,
+         "12345678.9999", 3.5, 2.718281828459045,
+         "café résumé 🚀", "multi-line\ntext with emoji 🎉 and quotes '\"",
+         "2024-01-15", "13:45:30", "2024-01-15T13:45:30", "2024-01-15T13:45:30",
+         "3q2+7w==", "ASNFZ4mrze8=", "AP8A/w==", "green", "alpha,gamma",
+         "{\"arr\": [1, 2, 3], \"kind\": \"demo\", \"nested\": {\"n\": 1}}", 4294967294],
+        [2, -128, -32768, -8388608, -2147483648, -9223372036854775808,
+         "-0.0001", -1.25, -6.62607015, "plain ascii", "short",
+         "1999-12-31", "00:00:00", "1999-12-31T23:59:59", "2000-01-01T00:00:00",
+         "\u0000\u0000\u0000\u0000", "/w==", "\u0001\u0002\u0003\u0004\u0005", "red", "beta",
+         "[true, false, null]", -4294967296],
+        [3, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+         null, null, null, null, null, null, null]
+    ]"#,
+    )
+    .expect("expected rows");
+    assert_eq!(rows, expected);
+
+    let cases = [
+        ("CAST(18446744073709551615 AS UNSIGNED)", json!(u64::MAX)),
+        ("TRUE", json!(1)),
+        ("CAST('2024' AS YEAR)", json!(2024)),
+        ("1.5e0", json!(1.5)),
+        ("1e300", json!(1e300)),
+        ("0.1e0 + 0.2e0", json!(0.300_000_000_000_000_04)),
+        ("CAST(16777217 AS FLOAT)", json!(16_777_216.0)),
+        ("CAST(3.14 AS FLOAT)", json!(3.140_000_104_904_175)),
+        ("1.10", json!("1.10")),
+        ("DATE'2024-01-02'", json!("2024-01-02")),
+        ("TIME'01:02:03'", json!("01:02:03")),
+        ("CAST('-00:00:00.5' AS TIME(1))", json!("-00:00:00.500")),
+        ("CAST('100:01:02.000001' AS TIME(6))", json!("100:01:02.000001")),
+        ("CAST('-838:59:59' AS TIME)", json!("-838:59:59")),
+        ("CAST('2024-01-02 03:04:05' AS DATETIME)", json!("2024-01-02T03:04:05")),
+        ("CAST('2024-01-02' AS DATETIME)", json!("2024-01-02T00:00:00")),
+        ("CAST('2024-01-02 03:04:05.12' AS DATETIME(2))", json!("2024-01-02T03:04:05.120")),
+        ("CAST('2024-01-02 03:04:05.000001' AS DATETIME(6))", json!("2024-01-02T03:04:05.000001")),
+        ("FROM_DAYS(0)", json!("0000-00-00")),
+        ("COALESCE(FROM_DAYS(0), NOW())", json!("0000-00-00T00:00:00")),
+        ("b'101'", json!("\u{5}")),
+        ("x'FF00'", json!("/wA=")),
+        ("x''", json!("")),
+        ("NULL", json!(null)),
+        ("DATE_FORMAT(DATE'2024-01-02', '%d:%m')", json!("02:01")),
+        ("CAST('é' AS BINARY)", json!("é")),
+    ];
+    for (sql, expected) in cases {
+        let rows = rows_with_and_without_a_param(&home, &dsn, &format!("SELECT {sql} AS v"));
+        assert_eq!(rows, json!([[expected]]), "{sql}");
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_values_do_not_depend_on_params,
+    mysql84_query_values_do_not_depend_on_params,
+    query_values_do_not_depend_on_params
+);
+
+/// `SHOW` and `EXPLAIN` follow the same rule, also when the server cannot prepare the statement.
+fn query_show_and_explain_give_numbers(dsn_var: &str, tag: &str) {
+    let dsn = require_dsn(dsn_var);
+    let home = scratch_home(tag);
+
+    for (sql, column, expected) in [
+        ("SHOW COUNT(*) WARNINGS", 0, Value::from(0)),
+        ("SHOW INDEX FROM customers", 3, Value::from(1)),
+        ("EXPLAIN SELECT name FROM customers WHERE id = 1", 0, Value::from(1)),
+        ("DESCRIBE customers", 0, Value::from("id")),
+    ] {
+        let envelope = query_ok(&home, &dsn, sql);
+        assert_eq!(envelope["data"]["rows"][0][column], expected, "{sql}: {envelope}");
+    }
+    let unused_param = limited(&home, &dsn, "SHOW COUNT(*) WARNINGS", &["--param=1"]);
+    assert_eq!(error_code(&unused_param), "QUERY_FAILED", "{unused_param}");
+
+    let _ = std::fs::remove_dir_all(&home);
+}
+mysql_matrix!(
+    mysql80_query_show_and_explain_give_numbers,
+    mysql84_query_show_and_explain_give_numbers,
+    query_show_and_explain_give_numbers
+);
+
 /// EXPLAIN, SHOW, and DESCRIBE are read-only introspection statements and
-/// must all execute successfully through the text protocol.
+/// must all execute successfully.
 fn query_explain_show_describe_allowed(dsn_var: &str, tag: &str) {
     let dsn = require_dsn(dsn_var);
     let home = scratch_home(tag);
@@ -1047,7 +1150,7 @@ fn query_denied_writes_leave_state_unchanged(dsn_var: &str, tag: &str) {
         DeniedCase {
             sql: "INSERT INTO customers (id, name, email) VALUES (99, 'Mallory', 'mallory@example.com')",
             probe: "SELECT COUNT(*) FROM customers",
-            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from("3")),
+            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from(3)),
         },
         DeniedCase {
             sql: "UPDATE customers SET name = 'Hacked' WHERE id = 1",
@@ -1057,7 +1160,7 @@ fn query_denied_writes_leave_state_unchanged(dsn_var: &str, tag: &str) {
         DeniedCase {
             sql: "DELETE FROM customers",
             probe: "SELECT COUNT(*) FROM customers",
-            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from("3")),
+            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from(3)),
         },
         DeniedCase {
             sql: "CREATE TABLE denied_probe (id INT PRIMARY KEY)",
@@ -1067,7 +1170,7 @@ fn query_denied_writes_leave_state_unchanged(dsn_var: &str, tag: &str) {
         DeniedCase {
             sql: "DROP TABLE bulk_rows",
             probe: "SELECT COUNT(*) FROM bulk_rows",
-            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from("1500")),
+            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from(1500)),
         },
         DeniedCase {
             sql: "ALTER TABLE customers ADD COLUMN hacked INT",
@@ -1079,7 +1182,7 @@ fn query_denied_writes_leave_state_unchanged(dsn_var: &str, tag: &str) {
         DeniedCase {
             sql: "TRUNCATE TABLE bulk_rows",
             probe: "SELECT COUNT(*) FROM bulk_rows",
-            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from("1500")),
+            expect: |v| v.pointer("/data/rows/0/0") == Some(&Value::from(1500)),
         },
     ];
 
@@ -1149,7 +1252,7 @@ fn require_side_effect_seed(home: &Path, dsn: &str) -> String {
     );
     assert_eq!(
         ready.pointer("/data/rows/0/0"),
-        Some(&Value::from("1")),
+        Some(&Value::from(1)),
         "side-effect probes need the objects and the FILE grant from \
          tests/live/seed/mysql/03_side_effects.sql. Recreate the containers: \
          docker compose -f tests/live/compose.yaml down --volumes"
@@ -1180,7 +1283,7 @@ fn side_effect_leaks(home: &Path, dsn: &str, cases: &[SideEffectCase]) -> Vec<St
             leaks.push(format!("accepted {:?}: {envelope}", case.sql));
         }
         let check = query_ok(home, dsn, &case.unchanged);
-        if check.pointer("/data/rows/0/0") != Some(&Value::from("1")) {
+        if check.pointer("/data/rows/0/0") != Some(&Value::from(1)) {
             leaks.push(format!("state changed by {:?}: {:?} is not 1", case.sql, case.unchanged));
         }
     }
@@ -1338,7 +1441,7 @@ fn query_leading_comment_keeps_rows(dsn_var: &str, tag: &str) {
     let home = scratch_home(tag);
 
     let envelope = query_ok(&home, &dsn, "/* note */ SELECT 1 AS n");
-    assert_eq!(envelope.pointer("/data/rows"), Some(&serde_json::json!([["1"]])), "{envelope}");
+    assert_eq!(envelope.pointer("/data/rows"), Some(&serde_json::json!([[1]])), "{envelope}");
 
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1465,7 +1568,7 @@ fn safety_max_rows_truncation(dsn_var: &str, tag: &str) {
     );
     let rows = envelope.pointer("/data/rows").and_then(Value::as_array).expect("rows array");
     assert_eq!(rows.len(), 100, "row payload must honor the cap: got {}", rows.len());
-    assert_eq!(rows[0], serde_json::json!(["1", "row-0001"]), "deterministic first row");
+    assert_eq!(rows[0], serde_json::json!([1, "row-0001"]), "deterministic first row");
 
     let (code, stdout) = run_plenum(
         &home,
@@ -1752,19 +1855,16 @@ fn query_stops_at_the_limits(dsn_var: &str, tag: &str) {
     for (limits, first, count) in [
         (&["--max-rows", "10"][..], 1, 10),
         (&["--max-rows", "10", "--offset", "900"], 901, 10),
-        (&["--max-bytes", "100"], 1, 9),
+        (&["--max-bytes", "100"], 1, 12),
     ] {
         for bound in [false, true] {
-            let first = if bound { Value::from(first) } else { Value::from(first.to_string()) };
             let sql = if bound { fails_later.replace("> 0", "> ?") } else { fails_later.into() };
             let param: &[&str] = if bound { &["--param=0"] } else { &[] };
             let envelope = limited(&home, &dsn, &sql, &[limits, param].concat());
             let context = format!("{limits:?} {param:?}: {envelope}");
-            assert_eq!(envelope.pointer("/data/rows/0/0"), Some(&first), "{context}");
+            assert_eq!(envelope.pointer("/data/rows/0/0"), Some(&Value::from(first)), "{context}");
             assert_eq!(envelope["meta"]["has_more"], true, "{context}");
-            if !bound {
-                assert_eq!(envelope["meta"]["rows_returned"], count, "{context}");
-            }
+            assert_eq!(envelope["meta"]["rows_returned"], count, "{context}");
         }
     }
 
@@ -1818,12 +1918,11 @@ fn query_left_early_ends_on_the_server(dsn_var: &str, tag: &str) {
 
     let ends_within = |marker: &str, seconds: u64| {
         let still_there = format!(
-            "SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.processlist
+            "SELECT COUNT(*) FROM information_schema.processlist
              WHERE info LIKE '%AS {marker} FROM%' AND id <> CONNECTION_ID()"
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
-        while query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0")
-            != Some(&Value::from("0"))
+        while query_ok(&home, &dsn, &still_there).pointer("/data/rows/0/0") != Some(&Value::from(0))
         {
             assert!(std::time::Instant::now() < deadline, "the server still runs {marker}");
             std::thread::sleep(std::time::Duration::from_millis(100));

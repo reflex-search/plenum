@@ -1,6 +1,7 @@
 //! Conversions between `MySQL` and JSON values.
 
 use base64::Engine;
+use mysql_async::consts::ColumnType;
 use mysql_async::prelude::FromValue;
 use mysql_async::{Row, Value};
 use serde_json::{Number, Value as Json};
@@ -40,35 +41,66 @@ pub(super) fn json_to_param(value: &Json) -> Result<Value> {
 }
 
 pub(super) fn row_to_json(row: Row) -> Result<Vec<Json>> {
+    let columns = row.columns();
     row.unwrap_raw()
         .into_iter()
-        .map(|value| {
-            value.map(value_to_json).ok_or_else(|| PlenumError::query_failed("Missing row value"))
+        .zip(columns.iter())
+        .map(|(value, column)| {
+            value
+                .map(|value| value_to_json(value, column.column_type()))
+                .ok_or_else(|| PlenumError::query_failed("Missing row value"))
         })
         .collect()
 }
 
-/// Bytes that are not UTF-8 become Base64.
-pub(super) fn value_to_json(value: Value) -> Json {
+/// Bytes that are not UTF-8 become Base64. Only the text protocol sends an integer as bytes.
+pub(super) fn value_to_json(value: Value, column: ColumnType) -> Json {
     match value {
         Value::NULL => Json::Null,
-        Value::Bytes(bytes) => Json::String(
-            String::from_utf8(bytes)
-                .unwrap_or_else(|e| base64::engine::general_purpose::STANDARD.encode(e.as_bytes())),
-        ),
+        Value::Bytes(bytes) => match String::from_utf8(bytes) {
+            Ok(text) if is_integer(column) => text.parse().map_or(Json::String(text), Json::Number),
+            Ok(text) => Json::String(text),
+            Err(e) => base64::engine::general_purpose::STANDARD.encode(e.as_bytes()).into(),
+        },
         Value::Int(i) => i.into(),
         Value::UInt(u) => u.into(),
         Value::Float(f) => float_to_json(f64::from(f)),
         Value::Double(d) => float_to_json(d),
-        Value::Date(year, month, day, hour, minute, second, micros) => Json::String(format!(
-            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}"
-        )),
+        Value::Date(year, month, day, hour, minute, second, micros) => {
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            if matches!(column, ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE) {
+                return Json::String(date);
+            }
+            Json::String(format!("{date}T{}", clock(hour.into(), minute, second, micros)))
+        }
         Value::Time(negative, days, hours, minutes, seconds, micros) => {
             let sign = if negative { "-" } else { "" };
             let hours = u64::from(days) * 24 + u64::from(hours);
-            Json::String(format!("{sign}{hours}:{minutes:02}:{seconds:02}.{micros:06}"))
+            Json::String(format!("{sign}{}", clock(hours, minutes, seconds, micros)))
         }
     }
+}
+
+const fn is_integer(column: ColumnType) -> bool {
+    matches!(
+        column,
+        ColumnType::MYSQL_TYPE_TINY
+            | ColumnType::MYSQL_TYPE_SHORT
+            | ColumnType::MYSQL_TYPE_INT24
+            | ColumnType::MYSQL_TYPE_LONG
+            | ColumnType::MYSQL_TYPE_LONGLONG
+            | ColumnType::MYSQL_TYPE_YEAR
+    )
+}
+
+/// The fraction has no digits when it is zero, otherwise three or six.
+fn clock(hours: u64, minutes: u8, seconds: u8, micros: u32) -> String {
+    let fraction = match (micros / 1000, micros % 1000) {
+        (0, 0) => String::new(),
+        (millis, 0) => format!(".{millis:03}"),
+        _ => format!(".{micros:06}"),
+    };
+    format!("{hours:02}:{minutes:02}:{seconds:02}{fraction}")
 }
 
 /// JSON has no `NaN` or infinity, so they become `null`.

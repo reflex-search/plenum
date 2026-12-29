@@ -1,3 +1,4 @@
+use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Value};
 
@@ -420,9 +421,35 @@ fn test_server_limit_is_after_the_client_deadline() {
 fn test_values_convert_without_loss() {
     let max = serde_json::json!(u64::MAX);
     assert_eq!(json_to_param(&max).expect("bind"), Value::UInt(u64::MAX));
-    assert_eq!(value_to_json(Value::UInt(u64::MAX)), max);
-    assert_eq!(value_to_json(Value::Bytes(vec![0xff, 0])), "/wA=");
-    assert_eq!(value_to_json(Value::Time(true, 2, 1, 2, 3, 4)), "-49:02:03.000004");
+    assert_eq!(value_to_json(Value::UInt(u64::MAX), ColumnType::MYSQL_TYPE_LONGLONG), max);
+}
+
+#[test]
+fn the_column_type_decides_the_json_type() {
+    use ColumnType::{
+        MYSQL_TYPE_BLOB as BLOB, MYSQL_TYPE_DATE as DATE, MYSQL_TYPE_DATETIME as DATETIME,
+        MYSQL_TYPE_LONGLONG as BIGINT, MYSQL_TYPE_NEWDECIMAL as DECIMAL, MYSQL_TYPE_TIME as TIME,
+        MYSQL_TYPE_VAR_STRING as VARCHAR,
+    };
+    let bytes = |text: &str| Value::Bytes(text.as_bytes().to_vec());
+    for (value, column, expected) in [
+        (bytes("18446744073709551615"), BIGINT, serde_json::json!(u64::MAX)),
+        (bytes("-1"), BIGINT, serde_json::json!(-1)),
+        (bytes("1"), VARCHAR, "1".into()),
+        (bytes("1.10"), DECIMAL, "1.10".into()),
+        (Value::Bytes(vec![0xff, 0]), BLOB, "/wA=".into()),
+        (Value::NULL, BIGINT, serde_json::Value::Null),
+        (Value::Date(2024, 1, 2, 0, 0, 0, 0), DATE, "2024-01-02".into()),
+        (Value::Date(2024, 0, 10, 0, 0, 0, 0), DATE, "2024-00-10".into()),
+        (Value::Date(2024, 1, 2, 0, 0, 0, 0), DATETIME, "2024-01-02T00:00:00".into()),
+        (Value::Date(0, 0, 0, 0, 0, 0, 0), DATETIME, "0000-00-00T00:00:00".into()),
+        (Value::Date(2024, 1, 2, 3, 4, 5, 60_000), DATETIME, "2024-01-02T03:04:05.060".into()),
+        (Value::Date(2024, 1, 2, 3, 4, 5, 60_001), DATETIME, "2024-01-02T03:04:05.060001".into()),
+        (Value::Time(false, 0, 1, 2, 3, 0), TIME, "01:02:03".into()),
+        (Value::Time(true, 2, 1, 2, 3, 4), TIME, "-49:02:03.000004".into()),
+    ] {
+        assert_eq!(value_to_json(value.clone(), column), expected, "{value:?} as {column:?}");
+    }
 }
 
 #[tokio::test]
