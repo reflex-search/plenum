@@ -136,6 +136,7 @@ Manage database connection configurations (interactive or non-interactive).
 | `--ssl-cert <PATH>` | — | PEM client certificate for mTLS (must be paired with `--ssl-key`) |
 | `--ssl-key <PATH>` | — | PEM client private key for mTLS (must be paired with `--ssl-cert`) |
 | `--test` | — | Test connection liveness and return server metadata, including whether the database user could write, without saving config |
+| `--timeout-ms <MS>` | none | With `--test`: time limit of the whole test, at least 1 |
 
 #### Examples
 
@@ -263,6 +264,7 @@ Give exactly one operation.
 | `--view <VIEW>` | — | Return details for a specific view |
 | `--target-database <DB>` | — | Switch to a different database before introspecting |
 | `--schema <SCHEMA>` | — | Filter results to a specific schema (PostgreSQL/MySQL/DuckDB/ClickHouse) |
+| `--timeout-ms <MS>` | none | Time limit of the whole call, connecting included, at least 1. With `--diff-against` it covers both sides together |
 | `--diff-against <NAME>` | — | Structural schema diff against another named connection. Mutually exclusive with all other operation flags. Returns tables/views added, removed, and changed (columns, indexes, foreign keys, primary keys, check constraints, view definitions) |
 | `--diff-against-project-path <PATH>` | current project | Project path for the `--diff-against` connection (for cross-project comparison) |
 
@@ -364,18 +366,36 @@ plenum query --name prod --sql "
 " --max-rows 50
 ```
 
-Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--timeout-ms` limits the whole call from the password lookup to the last row (without it there is no limit), `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
+
+MySQL values take the JSON form of their column's type, with or without `--param`: integers, `FLOAT`, `DOUBLE` and `YEAR` are numbers, `DECIMAL` is an exact string, and dates and times are strings such as `2024-01-02`, `01:02:03.500` and `2024-01-02T03:04:05`.
 
 **Read-Only Enforcement:**
-- ✅ SELECT queries are permitted
-- ✅ SHOW, DESCRIBE, PRAGMA statements are permitted
-- ✅ EXPLAIN queries are permitted
-- ❌ INSERT, UPDATE, DELETE operations are **rejected**
-- ❌ CREATE, DROP, ALTER operations are **rejected**
-- ❌ Row locks (`FOR UPDATE`), `nextval` and functions with side effects are **rejected**
-- ❌ SQL whose meaning depends on a server setting is **rejected**. Write a quote inside text as `''`, not `\'`
 
-**For write operations:** Plenum will reject the query with a helpful error message. Construct the SQL and present it to the user for manual execution.
+A statement is permitted only if it starts with one of these words and passes the rules below:
+
+| Engine | Permitted |
+|--------|-----------|
+| PostgreSQL | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| MySQL | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `DESC`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| SQLite | `SELECT`, `WITH`, `EXPLAIN`, `PRAGMA`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| DuckDB | `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `SUMMARIZE`, `PRAGMA`, `EXPLAIN`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| ClickHouse | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `DESC`, `EXISTS` |
+
+- PostgreSQL's `SHOW` reads settings, such as `SHOW server_version` or `SHOW ALL`. Use `plenum introspect` for tables
+- `PRAGMA` is permitted only for pragmas on a list, and only in the form that reads
+- `EXPLAIN` is permitted before `SELECT` and `WITH`. SQLite also permits it before `PRAGMA`, and DuckDB before `PRAGMA`, `SHOW`, `DESCRIBE` and `SUMMARIZE`
+- `BEGIN` and `START` are permitted only without a mode that allows writing
+
+These are **rejected**:
+
+- Every other statement: `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `COPY`, `CALL` and `SET`, but also reads that are written as `TABLE x`, `VALUES (1)` or `(SELECT 1)`
+- Words that can write, such as `UPDATE` or `INTO`, anywhere outside quotes. Quote a column that has such a name: `"update"`, or with backquotes on MySQL
+- Row locks (`FOR UPDATE`, `FOR SHARE`) on PostgreSQL and MySQL
+- `nextval` and other functions with side effects. On ClickHouse, every function that is not on a reviewed list, and the clauses `SETTINGS` and `FORMAT`
+- SQL whose meaning depends on a server setting. Write a quote inside text as `''`, not `\'`
+
+The error message says which of these rules refused the statement, so an agent can correct a read. **For write operations**, present the SQL from the message to the user for manual execution.
 
 ## Output Format
 
@@ -403,7 +423,7 @@ All commands output structured JSON to stdout:
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query: the statement starts with CREATE, which is not a known read statement here (allowed: SELECT, WITH, EXPLAIN, SHOW, BEGIN, START, COMMIT, ROLLBACK, SAVEPOINT, RELEASE). Please run this query manually:\n\nCREATE TABLE users (id INT)"
   }
 }
 ```
@@ -436,8 +456,8 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
 | Code | Description | When It Occurs |
 |------|-------------|----------------|
 | `CAPABILITY_VIOLATION` | Operation blocked - Plenum is read-only | The SQL could write, locks rows, has side effects, or does not start with a known read statement |
-| `CONNECTION_FAILED` | Database connection failed | Invalid credentials, unreachable host, or database doesn't exist |
-| `QUERY_TIMEOUT` | Query stopped at `timeout_ms` | The query ran longer than allowed |
+| `CONNECTION_FAILED` | Database connection failed | Invalid credentials, unreachable host, database doesn't exist, or no connection within `timeout_ms` |
+| `QUERY_TIMEOUT` | Work stopped at `timeout_ms` | The query or introspection was connected, but took longer than the time left |
 | `QUERY_FAILED` | Query execution failed | SQL syntax errors, missing tables or columns |
 | `INVALID_INPUT` | Malformed input or missing parameters | Missing required flags, invalid engine type, etc. |
 | `ENGINE_ERROR` | Engine-specific database error | Database-specific errors wrapped for consistency |
@@ -451,7 +471,7 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query: it calls the function nextval, which can have side effects or run SQL that this check cannot see. Please run this query manually:\n\nSELECT nextval('users_id_seq')"
   }
 }
 ```
@@ -496,7 +516,7 @@ Without `--locked`, the binding is only a default: a tool call can name another 
 | `--locked` | Every argument that chooses, describes or saves a connection fails with `CAPABILITY_VIOLATION` and is absent from the tool schemas. `connect` only tests the bound connection. Needs `--project-path` with `--name`, or `--dsn-env`. `target_database` stays available only if the bound connection's database is `*`. DuckDB opens with no access to other files or URLs. |
 | `--max-rows N` | A `query` call that omits `max_rows` gets `N`. One that asks for more fails with `INVALID_INPUT`. |
 | `--max-bytes N` | The same for `max_bytes`. |
-| `--timeout-ms N` | The same for `timeout_ms`. |
+| `--timeout-ms N` | The same for `timeout_ms`, on `query`, `introspect` and the test of `connect`. The server answers one request at a time, so without a limit a database that never answers also blocks every later request. |
 
 The ceilings work with or without `--locked`. [SECURITY.md](SECURITY.md#what---locked-does-not-stop) states what the lock does not stop. In short: if the agent can edit the project's files, use `--dsn-env`, because a config file it can edit can redirect the connection.
 

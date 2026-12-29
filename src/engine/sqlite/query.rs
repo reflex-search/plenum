@@ -53,7 +53,7 @@ pub(super) fn query_error(action: &str) -> impl FnOnce(rusqlite::Error) -> Plenu
 mod tests {
     use rusqlite::Connection;
 
-    use crate::engine::{Capabilities, ConnectionConfig};
+    use crate::engine::{Capabilities, ConnectionConfig, Deadline};
 
     #[tokio::test]
     async fn test_execute_select_query() {
@@ -289,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn test_execute_server_side_timeout_interrupt() {
         let config = ConnectionConfig::sqlite(":memory:".into());
-        let caps = Capabilities { timeout_ms: Some(1), ..Capabilities::default() };
+        let caps = Capabilities { deadline: Deadline::after(Some(1)), ..Capabilities::default() };
         let sql = "WITH RECURSIVE cnt(x) AS \
                    (VALUES(1) UNION ALL SELECT x+1 FROM cnt WHERE x < 1000000000) \
                    SELECT count(*) FROM cnt";

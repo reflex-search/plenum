@@ -1,3 +1,4 @@
+use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Value};
 
@@ -8,7 +9,7 @@ use super::introspect::{enum_values, plain_expression};
 use super::values::{json_to_param, value_to_json};
 use super::{parse_version, MySqlEngine};
 use crate::engine::{
-    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, IntrospectOperation,
+    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, Deadline, IntrospectOperation,
     IntrospectResult, Right, SslMode, TableFields, TlsConfig,
 };
 
@@ -170,7 +171,7 @@ fn test_missing_database_error() {
 async fn test_validate_connection() {
     let config = local_config("test");
 
-    let result = MySqlEngine::validate_connection(&config).await;
+    let result = MySqlEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "Connection validation failed: {:?}", result.err());
 
     let info = result.unwrap();
@@ -183,7 +184,7 @@ async fn test_validate_connection() {
 async fn test_validate_connection_wildcard() {
     let config = local_config("*");
 
-    let result = MySqlEngine::validate_connection(&config).await;
+    let result = MySqlEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "Wildcard connection validation failed: {:?}", result.err());
 
     let info = result.unwrap();
@@ -211,8 +212,14 @@ async fn test_query_show_databases_wildcard() {
 async fn test_introspect_without_schema_wildcard() {
     let config = local_config("*");
 
-    let result =
-        MySqlEngine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = MySqlEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_err());
     let error = result.unwrap_err();
     assert!(error.message().contains("wildcard database"));
@@ -224,7 +231,7 @@ async fn test_validate_connection_wrong_engine() {
     let mut config = local_config("test");
     config.engine = DatabaseType::Postgres;
 
-    let result = MySqlEngine::validate_connection(&config).await;
+    let result = MySqlEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("Expected MySQL engine"));
 }
@@ -243,7 +250,7 @@ async fn test_validate_connection_missing_host() {
         isolated: false,
     };
 
-    let result = MySqlEngine::validate_connection(&config).await;
+    let result = MySqlEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("MySQL requires 'host' parameter"));
 }
@@ -328,7 +335,7 @@ async fn test_mysql_tls_require_connects() {
         client_cert: None,
         client_key: None,
     });
-    let result = MySqlEngine::validate_connection(&config).await;
+    let result = MySqlEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "TLS require connection failed: {:?}", result.err());
 }
 
@@ -339,7 +346,7 @@ async fn test_mysql_session_read_only_enforcement() {
     let mut setup = setup_client().await;
     setup.query_drop("CREATE TABLE IF NOT EXISTS _plenum_ro_test_mysql (id INT)").await.unwrap();
 
-    let mut conn = connect::open(&local_config("test")).await.expect("open");
+    let mut conn = connect::open(&local_config("test"), Deadline::default()).await.expect("open");
     for write in [
         "INSERT INTO _plenum_ro_test_mysql VALUES (1)",
         "CREATE TABLE _plenum_ro_test_ddl (id INT)",
@@ -368,7 +375,9 @@ async fn test_functional_index_parts_are_listed_as_expressions() {
 
     let operation =
         IntrospectOperation::ListIndexes { table: Some("plenum_functional_index_test".into()) };
-    let result = MySqlEngine::introspect(&local_config("test"), &operation, None, None).await;
+    let result =
+        MySqlEngine::introspect(&local_config("test"), &operation, None, None, Deadline::default())
+            .await;
     setup.query_drop("DROP TABLE plenum_functional_index_test").await.unwrap();
     setup.disconnect().await.unwrap();
 
@@ -420,9 +429,35 @@ fn test_server_limit_is_after_the_client_deadline() {
 fn test_values_convert_without_loss() {
     let max = serde_json::json!(u64::MAX);
     assert_eq!(json_to_param(&max).expect("bind"), Value::UInt(u64::MAX));
-    assert_eq!(value_to_json(Value::UInt(u64::MAX)), max);
-    assert_eq!(value_to_json(Value::Bytes(vec![0xff, 0])), "/wA=");
-    assert_eq!(value_to_json(Value::Time(true, 2, 1, 2, 3, 4)), "-49:02:03.000004");
+    assert_eq!(value_to_json(Value::UInt(u64::MAX), ColumnType::MYSQL_TYPE_LONGLONG), max);
+}
+
+#[test]
+fn the_column_type_decides_the_json_type() {
+    use ColumnType::{
+        MYSQL_TYPE_BLOB as BLOB, MYSQL_TYPE_DATE as DATE, MYSQL_TYPE_DATETIME as DATETIME,
+        MYSQL_TYPE_LONGLONG as BIGINT, MYSQL_TYPE_NEWDECIMAL as DECIMAL, MYSQL_TYPE_TIME as TIME,
+        MYSQL_TYPE_VAR_STRING as VARCHAR,
+    };
+    let bytes = |text: &str| Value::Bytes(text.as_bytes().to_vec());
+    for (value, column, expected) in [
+        (bytes("18446744073709551615"), BIGINT, serde_json::json!(u64::MAX)),
+        (bytes("-1"), BIGINT, serde_json::json!(-1)),
+        (bytes("1"), VARCHAR, "1".into()),
+        (bytes("1.10"), DECIMAL, "1.10".into()),
+        (Value::Bytes(vec![0xff, 0]), BLOB, "/wA=".into()),
+        (Value::NULL, BIGINT, serde_json::Value::Null),
+        (Value::Date(2024, 1, 2, 0, 0, 0, 0), DATE, "2024-01-02".into()),
+        (Value::Date(2024, 0, 10, 0, 0, 0, 0), DATE, "2024-00-10".into()),
+        (Value::Date(2024, 1, 2, 0, 0, 0, 0), DATETIME, "2024-01-02T00:00:00".into()),
+        (Value::Date(0, 0, 0, 0, 0, 0, 0), DATETIME, "0000-00-00T00:00:00".into()),
+        (Value::Date(2024, 1, 2, 3, 4, 5, 60_000), DATETIME, "2024-01-02T03:04:05.060".into()),
+        (Value::Date(2024, 1, 2, 3, 4, 5, 60_001), DATETIME, "2024-01-02T03:04:05.060001".into()),
+        (Value::Time(false, 0, 1, 2, 3, 0), TIME, "01:02:03".into()),
+        (Value::Time(true, 2, 1, 2, 3, 4), TIME, "-49:02:03.000004".into()),
+    ] {
+        assert_eq!(value_to_json(value.clone(), column), expected, "{value:?} as {column:?}");
+    }
 }
 
 #[tokio::test]
@@ -430,7 +465,7 @@ fn test_values_convert_without_loss() {
 async fn test_timeout_fires_on_heavy_query() {
     let config = local_config("test");
 
-    let caps = Capabilities { timeout_ms: Some(50), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(1000)), ..Capabilities::default() };
     let result = crate::engine::execute_sql(
         &config,
         "SELECT COUNT(*) FROM information_schema.columns a, \
@@ -463,7 +498,7 @@ async fn test_timeout_fires_on_heavy_query() {
 async fn test_timeout_sleep_reports_error_not_partial_success() {
     let config = local_config("test");
 
-    let caps = Capabilities { timeout_ms: Some(500), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(500)), ..Capabilities::default() };
     let result = crate::engine::execute_sql(&config, "SELECT SLEEP(3)", &[], &caps).await;
 
     assert!(result.is_err(), "SLEEP past the timeout must be an error, not a success");
@@ -568,6 +603,7 @@ async fn test_introspect_column_comment_and_row_estimate_mysql() {
         },
         None,
         Some("test"),
+        Deadline::default(),
     )
     .await
     .expect("introspect");

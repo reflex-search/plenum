@@ -1646,6 +1646,10 @@ fn postgres16_query_timeout_via_pg_sleep() {
     assert_matches_schema(&envelope, "error_envelope.json");
     assert_error_code(&envelope, "QUERY_TIMEOUT");
 
+    let (code, stdout) =
+        run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-tables", "--timeout-ms", "60000"]);
+    assert_eq!(code, 0, "introspection takes a time limit, stdout={stdout}");
+
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -2654,4 +2658,52 @@ async fn postgres16_every_catalog_with_an_owner_is_read() {
     for column in owners.iter().map(|row| row.get::<_, String>(0)) {
         assert!(query.contains(&column), "{column} is not read");
     }
+}
+
+/// A `SHOW` runs through the same portal as a query, so every limit applies to it.
+#[test]
+#[ignore = "requires live DB (scripts/test-live.sh)"]
+fn postgres16_show_reads_settings_within_every_limit() {
+    let dsn = require_dsn(POSTGRES_DSN_VAR);
+    let home = scratch_home("show");
+    let show = |sql: &str, limits: &[&str]| {
+        let args = [&["query", "--dsn", &dsn, "--sql", sql], limits].concat();
+        let (code, stdout) = run_plenum(&home, &args);
+        assert_eq!(code, 0, "{sql} {limits:?}: {stdout}");
+        assert_envelope(&stdout, true, "query")
+    };
+    let rows = |envelope: &Value| envelope["data"]["rows"].as_array().expect("rows").clone();
+
+    let version = show("SHOW server_version", &[]);
+    assert_eq!(version["data"]["columns"], json!(["server_version"]));
+    assert!(rows(&version)[0][0].as_str().expect("text").starts_with("16"), "{version}");
+    for (sql, expected) in [
+        ("SHOW \"transaction_read_only\";", "on"),
+        ("SHOW TIME ZONE", "Etc/UTC"),
+        ("SHOW TRANSACTION ISOLATION LEVEL", "read committed"),
+        ("SHOW SESSION AUTHORIZATION", "plenum"),
+    ] {
+        assert_eq!(rows(&show(sql, &[])), [json!([expected])], "{sql}");
+    }
+
+    let all = rows(&show("SHOW ALL", &[]));
+    assert!(all.len() > 200, "only {} settings", all.len());
+    let page = show("SHOW ALL", &["--max-rows", "3", "--offset", "7", "--timeout-ms", "5000"]);
+    assert_eq!(rows(&page), all[7..10]);
+    assert_eq!(page.pointer("/data/rows_truncated"), Some(&json!(true)));
+    let by_bytes = show("SHOW ALL", &["--max-bytes", "2000", "--offset", "7"]);
+    let kept = rows(&by_bytes);
+    assert!(kept.len() > 1 && kept.len() < all.len() - 7, "{} rows", kept.len());
+    assert_eq!(kept, all[7..7 + kept.len()]);
+    assert_eq!(by_bytes.pointer("/data/truncated_by"), Some(&json!("bytes")));
+    let past_the_end = show("SHOW ALL", &["--offset", "100000", "--max-rows", "5"]);
+    assert_eq!(rows(&past_the_end), Vec::<Value>::new());
+    let timing = show("SHOW ALL", &["--time-only"]);
+    assert_eq!(timing.pointer("/data/rows_matched"), Some(&json!(all.len())));
+
+    let sql = "SHOW no_such_setting";
+    let (_, stdout) = run_plenum(&home, &["query", "--dsn", &dsn, "--sql", sql]);
+    let envelope = assert_envelope(&stdout, false, "query");
+    assert_eq!(envelope["error"]["code"], "QUERY_FAILED", "{envelope}");
+    let _ = std::fs::remove_dir_all(&home);
 }

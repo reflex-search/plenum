@@ -3,13 +3,13 @@
 use std::time::{Duration, Instant};
 
 use mysql_async::prelude::{Protocol, Queryable};
-use mysql_async::{Conn, Params};
+use mysql_async::{Conn, Params, Value};
 
 use super::error::{engine_error, is_not_preparable, query_error};
 use super::values::{json_to_param, row_to_json};
 use super::{explain, sql};
 use crate::capability::ReadOnlySql;
-use crate::engine::{Capabilities, ExplainFormat, Page, QueryResult};
+use crate::engine::{Capabilities, Deadline, ExplainFormat, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
 /// The server's own `MAX_EXECUTION_TIME` is this much longer than the client's deadline.
@@ -21,27 +21,22 @@ pub(super) async fn run(
     params: &[serde_json::Value],
     caps: &Capabilities,
 ) -> Result<QueryResult> {
-    let timeout = caps.timeout_ms.map(Duration::from_millis);
-    if let Some(deadline) = timeout {
-        conn.query_drop(sql::set_max_execution_time(server_limit(deadline)))
-            .await
-            .map_err(|e| engine_error("set MAX_EXECUTION_TIME", &e))?;
-    }
-
-    let start = Instant::now();
-    let work = dispatch(conn, statement, params, caps);
-    let mut result = if let Some(deadline) = timeout {
-        tokio::time::timeout(deadline, work).await.map_err(|_| {
-            PlenumError::query_timeout(format!(
-                "Query exceeded the client-side timeout of {}ms",
-                deadline.as_millis()
-            ))
-        })??
-    } else {
-        work.await?
+    let work = async {
+        limit_server(conn, caps.deadline).await?;
+        let start = Instant::now();
+        let mut result = dispatch(conn, statement, params, caps).await?;
+        result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Ok(result)
     };
-    result.execution_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(result)
+    caps.deadline.work(work).await
+}
+
+/// Let the server end a statement that it still works on after the client gave up.
+pub(super) async fn limit_server(conn: &mut Conn, deadline: Deadline) -> Result<()> {
+    let Some(left) = deadline.left() else { return Ok(()) };
+    conn.query_drop(sql::set_max_execution_time(server_limit(left)))
+        .await
+        .map_err(|e| engine_error("set MAX_EXECUTION_TIME", &e))
 }
 
 pub(super) fn server_limit(client_deadline: Duration) -> Duration {
@@ -65,32 +60,32 @@ async fn dispatch(
         return Ok(QueryResult { plan: Some(plan), ..QueryResult::default() });
     }
 
-    if params.is_empty() {
-        return run_text(conn, statement.as_str(), "execute query", caps).await;
-    }
     let params = params.iter().map(json_to_param).collect::<Result<_>>()?;
-    let result = conn.exec_iter(statement.as_str(), Params::Positional(params)).await;
-    read(result, "execute query", caps).await
+    run_statement(conn, statement.as_str(), params, "execute query", caps).await
 }
 
-/// Run one statement over the text protocol, which transaction control needs.
+/// Run one statement over the binary protocol, which sends each value in its own type.
 ///
-/// The protocol runs every statement in the string, so the server must first
-/// parse it as a single one.
-pub(super) async fn run_text(
+/// Some statements, such as transaction control, only run over the text protocol. That one runs
+/// every statement in the string, but a server that finds a statement not preparable has parsed
+/// it as a single one.
+pub(super) async fn run_statement(
     conn: &mut Conn,
     sql: &str,
+    params: Vec<Value>,
     action: &str,
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     match conn.prep(sql).await {
-        Ok(_) => {}
-        Err(e) if is_not_preparable(&e) => {
-            conn.query_drop(sql::CLEAR_DIAGNOSTICS).await.map_err(|e| query_error(action, &e))?;
+        Ok(prepared) => {
+            read(conn.exec_iter(prepared, Params::Positional(params)).await, action, caps).await
         }
-        Err(e) => return Err(query_error(action, &e)),
+        Err(e) if params.is_empty() && is_not_preparable(&e) => {
+            conn.query_drop(sql::CLEAR_DIAGNOSTICS).await.map_err(|e| query_error(action, &e))?;
+            read(conn.query_iter(sql).await, action, caps).await
+        }
+        Err(e) => Err(query_error(action, &e)),
     }
-    read(conn.query_iter(sql).await, action, caps).await
 }
 
 /// Read rows until a limit is reached. The rest stays unread.

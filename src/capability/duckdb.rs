@@ -1,8 +1,10 @@
 //! `DuckDB` rules.
 
-use super::token::{
-    after, called_names, matches_any, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token,
+use super::refusal::{
+    in_double_quotes, judge, refuse_functions, refuse_words, refused_pragma, require_known_form,
+    require_more_than_one_word, Statement, Verdict,
 };
+use super::token::{after, matches_any, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token};
 
 pub const DIALECTS: &[Dialect] = &[Dialect {
     backslash_text: false,
@@ -70,9 +72,36 @@ const INTROSPECTION_PRAGMAS: &[&str] = &[
     "METADATA_INFO",
 ];
 
-pub fn is_read_only(statement: &[Token]) -> bool {
-    let inner = explained(statement).unwrap_or(statement);
-    is_read(inner) || is_pragma(inner) || is_transaction_control(statement)
+/// The words that may start a statement.
+pub const STATEMENTS: &[Statement] = &[
+    ("SELECT", check_read),
+    ("WITH", check_read),
+    ("SHOW", check_read),
+    ("DESCRIBE", check_read),
+    ("DESC", check_read),
+    ("SUMMARIZE", check_read),
+    ("PRAGMA", check_pragma),
+    ("EXPLAIN", check_explain),
+    ("BEGIN", check_transaction_control),
+    ("COMMIT", check_transaction_control),
+    ("ROLLBACK", check_transaction_control),
+    ("SAVEPOINT", check_transaction_control),
+    ("RELEASE", check_transaction_control),
+];
+
+const EXPLAINABLE: &[Statement] = &[
+    ("SELECT", check_read),
+    ("WITH", check_read),
+    ("SHOW", check_read),
+    ("DESCRIBE", check_read),
+    ("DESC", check_read),
+    ("SUMMARIZE", check_read),
+    ("PRAGMA", check_pragma),
+];
+
+fn check_explain(statement: &[Token]) -> Verdict {
+    let explained = explained(statement).ok_or("the options of EXPLAIN do not end")?;
+    judge(explained, EXPLAINABLE, "the statement after EXPLAIN")
 }
 
 /// The statement after `EXPLAIN` and its options.
@@ -86,31 +115,34 @@ pub fn explained<'t, 'a>(statement: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> 
     Some(rest)
 }
 
-fn is_read(statement: &[Token]) -> bool {
-    const STARTS: &[&str] = &["SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "SUMMARIZE"];
-    matches!(statement, [first, _, ..] if first.is_one_of(STARTS))
-        && !has_write_word(statement)
-        && !called_names(statement).any(|name| FORBIDDEN_FUNCTIONS.contains(&name.as_str()))
+fn check_read(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_words(statement, WRITE_WORDS, &["REPLACE"], in_double_quotes)?;
+    refuse_functions(statement, |name| FORBIDDEN_FUNCTIONS.contains(&name))
 }
 
-fn has_write_word(statement: &[Token]) -> bool {
-    statement.iter().enumerate().any(|(index, token)| {
-        let called = statement.get(index + 1).is_some_and(|next| next.is_symbol("("));
-        token.is_one_of(WRITE_WORDS) && !(called && token.is_word("REPLACE"))
-    })
-}
-
-fn is_pragma(statement: &[Token]) -> bool {
-    match after(statement, &["PRAGMA"]) {
-        Some([name]) => name.is_one_of(INTROSPECTION_PRAGMAS),
-        Some([name, open, argument, close]) => {
-            name.is_one_of(PRAGMAS_WITH_ARGUMENT)
+fn check_pragma(statement: &[Token]) -> Verdict {
+    let [_, name, rest @ ..] = statement else { return require_more_than_one_word(statement) };
+    let bare = name.is_one_of(INTROSPECTION_PRAGMAS);
+    let with_argument = name.is_one_of(PRAGMAS_WITH_ARGUMENT);
+    let is_read = match rest {
+        [] => bare,
+        [open, argument, close] => {
+            with_argument
                 && open.is_symbol("(")
                 && (argument.is_name() || argument.kind == Kind::Text)
                 && close.is_symbol(")")
         }
         _ => false,
+    };
+    if is_read {
+        return Ok(());
     }
+    Err(refused_pragma(name, bare, with_argument))
+}
+
+fn check_transaction_control(statement: &[Token]) -> Verdict {
+    require_known_form(statement, is_transaction_control(statement))
 }
 
 fn is_transaction_control(statement: &[Token]) -> bool {

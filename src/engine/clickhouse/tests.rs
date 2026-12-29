@@ -12,8 +12,8 @@ use super::values::{read_header, read_row, Fault, Type};
 use super::{access, error, explain, params, ClickHouseEngine};
 use crate::capability::{Placeholder, ReadOnlySql};
 use crate::engine::{
-    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, ExplainFormat, QueryResult,
-    Right, SslMode, TlsConfig,
+    Capabilities, ConnectionConfig, DatabaseEngine, DatabaseType, Deadline, ExplainFormat,
+    IntrospectOperation, QueryResult, Right, SslMode, TlsConfig,
 };
 use crate::error::Result;
 
@@ -570,7 +570,7 @@ async fn every_request_is_read_only_and_keeps_the_password_out_of_the_url() {
     let body = "[\"a\"]\n[\"UInt8\"]\n";
     let (port, requests) = server(vec![server_info(1), ok(body)]).await;
     let sql = ReadOnlySql::check("SELECT { id: UInt8 }", DatabaseType::ClickHouse).unwrap();
-    let caps = Capabilities { timeout_ms: Some(1500), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(60_000)), ..Capabilities::default() };
     ClickHouseEngine::execute(&config(port), &sql, &[json!(7)], &caps).await.unwrap();
 
     let requests = requests.lock().unwrap().clone();
@@ -582,7 +582,9 @@ async fn every_request_is_read_only_and_keeps_the_password_out_of_the_url() {
         assert!(!line.contains("agent") && !request.contains("s3cret"), "{request}");
         assert!(headers.to_lowercase().contains("authorization: basic "), "{headers}");
     }
-    assert!(requests[1].contains("max_execution_time=1.5"), "{}", requests[1]);
+    let (_, limit) = requests[1].split_once("max_execution_time=").unwrap();
+    let seconds: f64 = limit.split([' ', '&']).next().unwrap().parse().unwrap();
+    assert!((30.0..60.0).contains(&seconds), "the time left, in seconds: {seconds}");
     assert!(requests[1].contains("SELECT { id: UInt8 }"), "{}", requests[1]);
 }
 
@@ -633,9 +635,10 @@ async fn nothing_runs_when_the_server_does_not_confirm_read_only_mode() {
 
 #[tokio::test]
 async fn a_refused_login_is_a_connection_error_without_the_password() {
-    let error = ClickHouseEngine::validate_connection(&config(
-        server(vec![refused(516, "AUTHENTICATION_FAILED")]).await.0,
-    ))
+    let error = ClickHouseEngine::validate_connection(
+        &config(server(vec![refused(516, "AUTHENTICATION_FAILED")]).await.0),
+        Deadline::default(),
+    )
     .await
     .unwrap_err();
     assert_eq!(error.error_code(), "CONNECTION_FAILED");
@@ -645,12 +648,28 @@ async fn a_refused_login_is_a_connection_error_without_the_password() {
 
 #[tokio::test]
 async fn a_query_that_outlasts_the_timeout_is_a_timeout() {
-    let caps = Capabilities { timeout_ms: Some(200), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(200)), ..Capabilities::default() };
     let (port, _) = server(vec![server_info(1), SILENCE.to_string()]).await;
     let sql = ReadOnlySql::check("SELECT 1", DatabaseType::ClickHouse).unwrap();
     let error = ClickHouseEngine::execute(&config(port), &sql, &[], &caps).await.unwrap_err();
     assert_eq!(error.error_code(), "QUERY_TIMEOUT");
     assert!(error.message().contains("200ms"), "{error}");
+}
+
+#[tokio::test]
+async fn the_time_limit_covers_connecting_and_introspecting() {
+    let tables = IntrospectOperation::ListTables;
+    for (answers, code) in [
+        (vec![SILENCE.to_string()], "CONNECTION_FAILED"),
+        (vec![server_info(1), SILENCE.to_string()], "QUERY_TIMEOUT"),
+    ] {
+        let (port, _) = server(answers).await;
+        let (config, deadline) = (config(port), Deadline::after(Some(200)));
+        let found = ClickHouseEngine::introspect(&config, &tables, None, None, deadline).await;
+        let error = found.unwrap_err();
+        assert_eq!(error.error_code(), code, "{error}");
+        assert!(error.message().contains("200ms"), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -672,7 +691,8 @@ async fn a_host_or_user_that_would_change_the_request_is_refused() {
         with(&|config| config.database = None),
         ConnectionConfig::sqlite("/tmp/x.db".into()),
     ] {
-        let error = ClickHouseEngine::validate_connection(&config).await.unwrap_err();
+        let error =
+            ClickHouseEngine::validate_connection(&config, Deadline::default()).await.unwrap_err();
         assert_eq!(error.error_code(), "INVALID_INPUT", "{error}");
     }
 }
@@ -687,7 +707,8 @@ async fn tls_errors_do_not_name_files() {
     ] {
         let tls = TlsConfig { sslmode, ca_cert, client_cert: client.clone(), client_key: client };
         let config = ConnectionConfig { tls: Some(tls), ..config(1) };
-        let error = ClickHouseEngine::validate_connection(&config).await.unwrap_err();
+        let error =
+            ClickHouseEngine::validate_connection(&config, Deadline::default()).await.unwrap_err();
         assert_eq!(error.error_code(), "CONNECTION_FAILED");
         assert!(!error.message().contains("secret-name"), "{error}");
     }

@@ -225,7 +225,7 @@ mod tests {
     use super::*;
     use crate::engine::duckdb::tests::fixture_path;
     use crate::engine::duckdb::DuckDbEngine;
-    use crate::engine::{ConnectionConfig, DatabaseEngine};
+    use crate::engine::{ConnectionConfig, DatabaseEngine, Deadline};
 
     #[tokio::test]
     async fn test_introspect_schema() {
@@ -253,6 +253,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_ok(), "introspect failed: {:?}", result.err());
@@ -294,6 +295,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_err());
@@ -312,10 +314,15 @@ mod tests {
         }
 
         let config = ConnectionConfig::duckdb(temp_file.clone());
-        let result =
-            DuckDbEngine::introspect(&config, &IntrospectOperation::ListSchemas, None, None)
-                .await
-                .expect("ListSchemas failed");
+        let result = DuckDbEngine::introspect(
+            &config,
+            &IntrospectOperation::ListSchemas,
+            None,
+            None,
+            Deadline::default(),
+        )
+        .await
+        .expect("ListSchemas failed");
 
         let IntrospectResult::SchemaList { schemas } = result else {
             panic!("Expected SchemaList")
@@ -328,6 +335,7 @@ mod tests {
             &IntrospectOperation::ListTables,
             None,
             Some("analytics"),
+            Deadline::default(),
         )
         .await
         .expect("ListTables failed");
@@ -345,6 +353,7 @@ mod tests {
             &IntrospectOperation::ListTables,
             Some("other"),
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_err());
@@ -378,6 +387,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_ok(), "introspect failed: {:?}", result.err());
@@ -418,6 +428,7 @@ mod tests {
             &IntrospectOperation::ListIndexes { table: Some("users".to_string()) },
             None,
             None,
+            Deadline::default(),
         )
         .await
         .expect("ListIndexes failed");
@@ -427,9 +438,15 @@ mod tests {
         assert!(uniq.unique);
         assert_eq!(uniq.columns, vec!["email"]);
 
-        let result = DuckDbEngine::introspect(&config, &IntrospectOperation::ListViews, None, None)
-            .await
-            .expect("ListViews failed");
+        let result = DuckDbEngine::introspect(
+            &config,
+            &IntrospectOperation::ListViews,
+            None,
+            None,
+            Deadline::default(),
+        )
+        .await
+        .expect("ListViews failed");
         let IntrospectResult::ViewList { views } = result else { panic!("Expected ViewList") };
         assert_eq!(views, vec!["v_users".to_string()]);
 
@@ -438,6 +455,7 @@ mod tests {
             &IntrospectOperation::ViewDetails { name: "v_users".to_string() },
             None,
             None,
+            Deadline::default(),
         )
         .await
         .expect("ViewDetails failed");
@@ -474,6 +492,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await
         .expect("introspect failed");

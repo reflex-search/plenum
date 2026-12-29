@@ -1,8 +1,10 @@
 //! `PostgreSQL` rules.
 
-use super::token::{
-    after, called_names, matches_any, Comments, Dialect, DoubleQuotes, Sigils, Token,
+use super::refusal::{
+    judge, refuse_functions, refuse_row_locks, refuse_words, require_known_form,
+    require_more_than_one_word, Statement, Verdict,
 };
+use super::token::{after, matches_any, Comments, Dialect, DoubleQuotes, Sigils, Token};
 
 /// `standard_conforming_strings` on and off.
 pub const DIALECTS: &[Dialect] = &[STANDARD, Dialect { backslash_text: true, ..STANDARD }];
@@ -112,6 +114,13 @@ const FORBIDDEN_FUNCTION_FAMILIES: &[&str] = &[
     "POSTGRES_FDW_DISCONNECT",
 ];
 
+const ROW_LOCKS: &[&[&str]] = &[
+    &["FOR", "UPDATE"],
+    &["FOR", "NO", "KEY", "UPDATE"],
+    &["FOR", "SHARE"],
+    &["FOR", "KEY", "SHARE"],
+];
+
 const TRANSACTION_MODES: &[&str] = &[
     "WORK",
     "TRANSACTION",
@@ -127,9 +136,25 @@ const TRANSACTION_MODES: &[&str] = &[
     "DEFERRABLE",
 ];
 
-pub fn is_read_only(statement: &[Token]) -> bool {
-    explained(statement)
-        .map_or_else(|| is_query(statement) || is_transaction_control(statement), is_query)
+/// The words that may start a statement.
+pub const STATEMENTS: &[Statement] = &[
+    ("SELECT", check_query),
+    ("WITH", check_query),
+    ("EXPLAIN", check_explain),
+    ("SHOW", check_show),
+    ("BEGIN", check_transaction_control),
+    ("START", check_transaction_control),
+    ("COMMIT", check_transaction_control),
+    ("ROLLBACK", check_transaction_control),
+    ("SAVEPOINT", check_transaction_control),
+    ("RELEASE", check_transaction_control),
+];
+
+const QUERIES: &[Statement] = &[("SELECT", check_query), ("WITH", check_query)];
+
+fn check_explain(statement: &[Token]) -> Verdict {
+    let explained = explained(statement).ok_or("the options of EXPLAIN do not end")?;
+    judge(explained, QUERIES, "the statement after EXPLAIN")
 }
 
 /// The statement after `EXPLAIN` and its options.
@@ -148,29 +173,51 @@ pub fn explained<'t, 'a>(statement: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> 
     Some(rest)
 }
 
-fn is_query(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_one_of(&["SELECT", "WITH"]))
-        && !has_write_word(statement)
-        && !locks_rows(statement)
-        && !called_names(statement).any(|name| is_forbidden_function(&name))
+fn check_query(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_row_locks(statement, ROW_LOCKS)?;
+    refuse_words(statement, WRITE_WORDS, &["REPLACE"], quoted)?;
+    refuse_functions(statement, is_forbidden_function)
 }
 
-fn has_write_word(statement: &[Token]) -> bool {
-    statement.iter().enumerate().any(|(index, token)| {
-        let called = statement.get(index + 1).is_some_and(|next| next.is_symbol("("));
-        token.is_one_of(WRITE_WORDS) && !(called && token.is_word("REPLACE"))
-    })
+/// The server folds an unquoted name to lower case.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.to_lowercase())
 }
 
-fn locks_rows(statement: &[Token]) -> bool {
-    statement.windows(3).any(|window| after(window, &["FOR", "KEY", "SHARE"]).is_some())
-        || statement.windows(2).any(|window| after(window, &["FOR", "SHARE"]).is_some())
+/// The whole grammar of `SHOW`: a setting's name, of which `ALL` is one, or a phrase. It takes no
+/// expression, so it cannot call anything.
+fn check_show(statement: &[Token]) -> Verdict {
+    let names_a_setting = matches_any(statement, &[&["SHOW"]], |rest| match rest {
+        [name] => name.is_name(),
+        [scope, dot, name] => scope.is_name() && dot.is_symbol(".") && name.is_name(),
+        _ => false,
+    });
+    let is_phrase = matches_any(
+        statement,
+        &[
+            &["SHOW", "TIME", "ZONE"],
+            &["SHOW", "TRANSACTION", "ISOLATION", "LEVEL"],
+            &["SHOW", "SESSION", "AUTHORIZATION"],
+        ],
+        |rest| rest.is_empty(),
+    );
+    if names_a_setting || is_phrase {
+        return Ok(());
+    }
+    Err("SHOW reads only settings here: SHOW ALL, SHOW and one setting's name, SHOW TIME ZONE, \
+         SHOW TRANSACTION ISOLATION LEVEL or SHOW SESSION AUTHORIZATION, with nothing after it"
+        .to_string())
 }
 
 fn is_forbidden_function(name: &str) -> bool {
     SIDE_EFFECT_FUNCTIONS.contains(&name)
         || HIDDEN_SQL_FUNCTIONS.contains(&name)
         || FORBIDDEN_FUNCTION_FAMILIES.iter().any(|family| name.starts_with(family))
+}
+
+fn check_transaction_control(statement: &[Token]) -> Verdict {
+    require_known_form(statement, is_transaction_control(statement))
 }
 
 fn is_transaction_control(statement: &[Token]) -> bool {

@@ -18,6 +18,8 @@ The first build compiles DuckDB from source, which takes several minutes. To wor
 cargo test --no-default-features --features sqlite,mysql,postgres
 ```
 
+The repository's `.mcp.json` gives Claude Code a Plenum server for this project. It needs `plenum` on `PATH` (`cargo install --path .`), or `PLENUM_BIN` set to the path of a binary.
+
 ## Live database tests
 
 `scripts/test-live.sh` starts seeded MySQL 8.0, MySQL 8.4, PostgreSQL 16 and ClickHouse 25.8 containers, runs the live suites and removes the containers. With `--keep` the containers stay up; remove them with:

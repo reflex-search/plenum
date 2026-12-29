@@ -802,3 +802,23 @@ pub fn doc_paths(path: &str, text: &str, exists: impl Fn(&str) -> bool) -> Vec<V
     }
     found
 }
+
+/// Links that start with `/` are not checked: the changelog has some to a private issue tracker.
+pub fn doc_links(path: &str, text: &str, exists: impl Fn(&str) -> bool) -> Vec<Violation> {
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        for link in line.split("](").skip(1) {
+            let target = link.split([')', '#', ' ']).next().unwrap_or("");
+            let relative = !target.is_empty() && !target.contains(':') && !target.starts_with('/');
+            if relative && !exists(target) {
+                found.push(Violation {
+                    path: path.to_string(),
+                    line: n + 1,
+                    rule: "doc-link",
+                    fix: format!("`{target}` does not exist. Link to the current file, or add it"),
+                });
+            }
+        }
+    }
+    found
+}

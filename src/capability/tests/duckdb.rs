@@ -1,4 +1,4 @@
-use super::{assert_accepted, assert_rejected};
+use super::{assert_accepted, assert_reasons, assert_rejected};
 use crate::engine::DatabaseType::DuckDB;
 
 #[test]
@@ -161,4 +161,37 @@ fn quotes_do_not_hide_a_write() {
 #[test]
 fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
     assert_rejected(DuckDB, &["WITH x AS (SELECT 1) COPY (SELECT * FROM x) TO 'f.csv'"]);
+}
+
+#[test]
+fn a_refusal_says_what_caused_it() {
+    assert_reasons(
+        DuckDB,
+        &[
+            (
+                "SELECT 1 AS copy",
+                "it contains the word COPY, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as \"copy\"",
+            ),
+            (
+                "SELECT nextval('s')",
+                "it calls the function nextval, which can have side effects or run SQL that this \
+                 check cannot see",
+            ),
+            ("SHOW", "nothing follows SHOW"),
+            ("PRAGMA", "nothing follows PRAGMA"),
+            ("PRAGMA threads=4", "PRAGMA threads is not on the list of pragmas that only read"),
+            (
+                "PRAGMA storage_info",
+                "this pragma is allowed only in the form PRAGMA storage_info(argument)",
+            ),
+            (
+                "EXPLAIN COPY t TO 'x'",
+                "the statement after EXPLAIN starts with COPY, which is not a known read \
+                 statement here (allowed: SELECT, WITH, SHOW, DESCRIBE, DESC, SUMMARIZE, PRAGMA)",
+            ),
+            ("EXPLAIN (ANALYZE", "the options of EXPLAIN do not end"),
+            ("COMMIT 1", "this form of COMMIT is not known to be read-only"),
+        ],
+    );
 }

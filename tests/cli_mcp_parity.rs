@@ -86,12 +86,16 @@ impl Project {
         self.command(&args).stdin(Stdio::null()).output().expect("run plenum")
     }
 
-    fn cli(&self, command: &str, arguments: &Value) -> Outcome {
+    fn cli_envelope(&self, command: &str, arguments: &Value) -> Value {
         let mut args = vec![command.to_string()];
         args.extend(["--project-path".to_string(), text(&self.dir("project"))]);
         args.extend(to_flags(arguments));
         let output = self.command(&args).stdin(Stdio::null()).output().expect("run plenum");
-        Outcome::from_envelope(&envelope(&output))
+        envelope(&output)
+    }
+
+    fn cli(&self, command: &str, arguments: &Value) -> Outcome {
+        Outcome::from_envelope(&self.cli_envelope(command, arguments))
     }
 
     fn mcp_response(&self, server_args: &[&str], method: &str, params: &Value) -> Value {
@@ -244,6 +248,20 @@ fn to_flags(arguments: &Value) -> Vec<String> {
     flags
 }
 
+/// Whitespace costs the agent tokens. Lengths are compared because re-serializing sorts the keys.
+#[test]
+fn mcp_results_and_errors_are_compact_json() {
+    let project = Project::new();
+    for (sql, is_error) in [("SELECT * FROM users", false), ("DROP TABLE users", true)] {
+        let response = project.mcp_call("query", &json!({ "sql": sql }));
+        assert_eq!(response["result"]["isError"], json!(is_error), "{response}");
+        let text = response["result"]["content"][0]["text"].as_str().expect("text");
+        let content: Value = serde_json::from_str(text).expect("tool result is JSON");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(text.len(), content.to_string().len(), "{text}");
+    }
+}
+
 #[test]
 fn introspect_operations_return_the_same_data() {
     let project = Project::new();
@@ -305,6 +323,24 @@ fn queries_return_the_same_data() {
 }
 
 #[test]
+fn a_refusal_gives_the_same_reason_on_both_surfaces() {
+    let project = Project::new();
+    let arguments = json!({ "sql": "SELECT update FROM users" });
+    let cli = project.cli_envelope("query", &arguments);
+    let mcp = tool_error(&project.mcp_call("query", &arguments));
+    assert_eq!(cli["error"]["message"], mcp["message"]);
+    assert_eq!(
+        mcp["message"],
+        json!(
+            "Capability violation: Plenum is read-only and cannot execute this query: it contains \
+             the word UPDATE, which is refused everywhere outside quotes; if it is meant as a \
+             name, quote it as \"update\". Please run this query manually:\n\n\
+             SELECT update FROM users"
+        )
+    );
+}
+
+#[test]
 fn offset_skips_rows_on_both_surfaces() {
     let project = Project::new();
     let sql = "SELECT id FROM users ORDER BY id";
@@ -345,6 +381,14 @@ fn connect_tests_a_saved_connection_on_both_surfaces() {
     let cli = project.cli("connect", &json!({ "test": true, "connection": "next" }));
     assert_eq!(cli, project.mcp("connect", &json!({ "connection": "next" })));
     assert!(matches!(cli, Outcome::Data(_)), "{cli:?}");
+    let limited =
+        project.cli("connect", &json!({ "test": true, "connection": "next", "timeout_ms": 5000 }));
+    assert_eq!(cli, limited);
+    let limited = project.mcp("connect", &json!({ "connection": "next", "timeout_ms": 5000 }));
+    assert_eq!(cli, limited);
+    let refused = Outcome::Code("INVALID_INPUT".to_string());
+    assert_eq!(project.cli("connect", &json!({ "test": true, "timeout_ms": 0 })), refused);
+    assert_eq!(project.mcp("connect", &json!({ "timeout_ms": 0 })), refused);
     let missing = Outcome::Code("CONFIG_ERROR".to_string());
     assert_eq!(project.cli("connect", &json!({ "test": true, "connection": "gone" })), missing);
     assert_eq!(project.mcp("connect", &json!({ "connection": "gone" })), missing);
@@ -408,6 +452,7 @@ fn failures_carry_the_same_code() {
             "CONNECTION_FAILED",
         ),
         ("introspect", json!({}), "INVALID_INPUT"),
+        ("introspect", json!({ "list_tables": true, "timeout_ms": 0 }), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "list_views": true }), "INVALID_INPUT"),
         ("introspect", json!({ "list_tables": true, "columns": true }), "INVALID_INPUT"),
         (
@@ -422,6 +467,11 @@ fn failures_carry_the_same_code() {
         ),
         ("connect", json!({ "save": "cloud", "engine": "sqlite" }), "INVALID_INPUT"),
         ("connect", json!({ "save": "local", "file": "x.db" }), "INVALID_INPUT"),
+        (
+            "connect",
+            json!({ "save": "local", "engine": "sqlite", "file": "x.db", "timeout_ms": 5000 }),
+            "INVALID_INPUT",
+        ),
     ] {
         project.both_fail(command, &arguments, code);
     }
@@ -698,7 +748,11 @@ fn connect_list_reads_the_config_of_the_given_project() {
         data["connections"].as_array().unwrap().iter().map(|c| &c["name"]).collect();
     assert_eq!(names, ["app", "next"]);
     assert_eq!(data["default"], "app");
-    for combined in [json!({ "list": true, "test": true }), json!({ "list": true, "name": "x" })] {
+    for combined in [
+        json!({ "list": true, "test": true }),
+        json!({ "list": true, "name": "x" }),
+        json!({ "list": true, "timeout_ms": 5000 }),
+    ] {
         assert_eq!(project.cli("connect", &combined), Outcome::Code("INVALID_INPUT".to_string()));
     }
 }
@@ -767,7 +821,7 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
                     database:string file:string password_env:string keychain_service:string \
                     keychain_account:string connection:string";
     let expected = BTreeMap::from([
-        ("connect", "save:string project_path:string name:string"),
+        ("connect", "save:string project_path:string name:string timeout_ms:number"),
         (
             "introspect",
             "dsn:string list_databases:boolean list_schemas:boolean list_tables:boolean \
@@ -775,7 +829,7 @@ fn advertised_mcp_properties_keep_their_names_and_plain_types() {
              target_database:string schema:string columns:boolean primary_key:boolean \
              foreign_keys:boolean indexes:boolean check_constraints:boolean \
              describe_schema:boolean diff_against:string \
-             diff_against_project_path:string",
+             diff_against_project_path:string timeout_ms:number",
         ),
         (
             "query",

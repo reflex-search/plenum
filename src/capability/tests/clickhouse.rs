@@ -1,4 +1,4 @@
-use super::{assert_accepted, assert_multi_statement, assert_rejected};
+use super::{assert_accepted, assert_multi_statement, assert_reasons, assert_rejected};
 use crate::capability::{Placeholder, ReadOnlySql};
 use crate::engine::DatabaseType::ClickHouse;
 
@@ -527,4 +527,36 @@ fn totals_are_noticed_outside_text_only() {
         |sql: &str| ReadOnlySql::check(sql, ClickHouse).unwrap().asks_for_clickhouse_totals();
     assert!(asks("SELECT a, count() FROM t GROUP BY a with /* x */ totals"));
     assert!(!asks("SELECT 'WITH TOTALS', totals FROM t"));
+}
+
+#[test]
+fn a_refusal_says_what_caused_it() {
+    assert_reasons(
+        ClickHouse,
+        &[
+            (
+                "SELECT Update FROM t",
+                "it contains the word UPDATE, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as \"Update\"",
+            ),
+            (
+                "SELECT 1 FORMAT JSON",
+                "it has a FORMAT clause, which could lift limits or change the output; leave it \
+                 out, or if it is meant as a name, quote it as \"FORMAT\"",
+            ),
+            ("SELECT 1 PARALLEL WITH SELECT 2", "PARALLEL WITH adds a second statement"),
+            (
+                "SELECT sleep(3)",
+                "the function 'sleep' is not on the list of functions that only read, or not with \
+                 this first argument",
+            ),
+            ("SELECT 'file'('x')", "it calls something that is not a plain function name"),
+            ("EXISTS", "nothing follows EXISTS"),
+            (
+                "EXPLAIN SHOW TABLES",
+                "the statement after EXPLAIN starts with SHOW, which is not a known read \
+                 statement here (allowed: SELECT, WITH)",
+            ),
+        ],
+    );
 }

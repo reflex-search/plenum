@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::{Stream, TryStreamExt};
 use serde_json::Value;
@@ -13,7 +13,7 @@ use super::error::{execute_error, query_error};
 use super::sql;
 use super::text::{self, TextColumn};
 use super::values::{column, is_native, row_to_json};
-use crate::engine::{Capabilities, Page, QueryResult};
+use crate::engine::{Capabilities, Deadline, Page, QueryResult};
 use crate::error::{PlenumError, Result};
 
 /// The protocol counts rows in an `i32`.
@@ -36,26 +36,25 @@ struct TextOutput {
 /// Run `statement` and return the rows within the limits.
 ///
 /// The server's `statement_timeout` starts again with every request, so each one after the first
-/// is given only the time left until `deadline`. `PostgreSQL` starts no parallel workers for a
+/// is given only the time left until the deadline. `PostgreSQL` starts no parallel workers for a
 /// statement that is read in parts or as text.
 pub(super) async fn read(
     client: &mut Client,
     statement: &Statement,
     params: &[&(dyn ToSql + Sync)],
     caps: &Capabilities,
-    deadline: Option<Instant>,
 ) -> Result<QueryResult> {
     let cursor = Cursor::open(client, statement, params).await?;
-    let mut time_left = None;
+    let mut deadline = Deadline::default();
 
     let mut to_skip = caps.offset.unwrap_or(0);
     while to_skip > 0 {
         let count = to_skip.min(LARGEST_BATCH);
-        if cursor.skip(count, time_left).await? < count {
+        if cursor.skip(count, deadline).await? < count {
             break;
         }
         to_skip -= count;
-        time_left = deadline;
+        deadline = caps.deadline;
     }
 
     let mut page = Page::new(caps);
@@ -64,11 +63,11 @@ pub(super) async fn read(
         let count = one_past_limit.into_iter().chain(page.next_batch()).min();
         let count = count.map(|count| count.min(LARGEST_BATCH));
         let expected = count.map(|count| page.rows.len().saturating_add(count));
-        let wants_more = cursor.fetch(count, time_left, &mut page).await?;
+        let wants_more = cursor.fetch(count, deadline, &mut page).await?;
         if !wants_more || expected.is_none_or(|expected| page.rows.len() < expected) {
             break;
         }
-        time_left = deadline;
+        deadline = caps.deadline;
     }
     let columns = statement.columns().iter().map(|c| c.name().to_string()).collect();
     Ok(page.into_result(columns))
@@ -113,7 +112,7 @@ impl<'a> Cursor<'a> {
     }
 
     /// Pass over `count` rows without sending them. Returns how many there were.
-    async fn skip(&self, count: usize, deadline: Option<Instant>) -> Result<usize> {
+    async fn skip(&self, count: usize, deadline: Deadline) -> Result<usize> {
         let portal = match &self.text {
             Some(text) => &text.portal,
             None => &self.portal_name().await?,
@@ -131,7 +130,7 @@ impl<'a> Cursor<'a> {
     async fn fetch(
         &self,
         count: Option<usize>,
-        deadline: Option<Instant>,
+        deadline: Deadline,
         page: &mut Page,
     ) -> Result<bool> {
         let Some(text) = &self.text else {
@@ -157,13 +156,12 @@ impl<'a> Cursor<'a> {
     /// Wait for one request, which the server may work on until `deadline`.
     async fn step<T>(
         &self,
-        deadline: Option<Instant>,
+        deadline: Deadline,
         request: impl Future<Output = std::result::Result<T, Error>>,
     ) -> Result<T> {
-        let Some(deadline) = deadline else {
+        let Some(left) = deadline.left() else {
             return request.await.map_err(|e| execute_error(&e, self.types));
         };
-        let left = deadline.saturating_duration_since(Instant::now());
         if left < Duration::from_millis(1) {
             return Err(PlenumError::query_timeout("The query's time ran out between two batches"));
         }

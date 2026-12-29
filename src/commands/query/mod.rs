@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::connection::{Binding, Selection};
-use super::{choice, choice_schema, elapsed_ms, failed_on, Failure, Reply};
+use super::{
+    choice, choice_schema, elapsed_ms, failed_on, find_connection, start_deadline, Failure, Reply,
+};
 use crate::capability::ReadOnlySql;
 use crate::engine::{self, Capabilities, ExplainFormat, QueryResult, TimeOnlyResult};
 use crate::error::{PlenumError, Result};
@@ -61,7 +63,8 @@ pub struct QueryInput {
     #[arg(long)]
     pub offset: Option<usize>,
 
-    /// Query timeout in milliseconds, at least 1 (default: none).
+    /// Time limit of the whole call in milliseconds, connecting included, at least 1 (default:
+    /// none).
     #[arg(long)]
     pub timeout_ms: Option<u64>,
 
@@ -122,12 +125,10 @@ pub async fn run(
     binding: &Binding,
 ) -> std::result::Result<Reply<QueryData>, Failure> {
     let start = Instant::now();
+    let deadline = start_deadline(input.timeout_ms)?;
     let sql = sql_text(input.sql, input.sql_file)?;
-    if input.timeout_ms == Some(0) {
-        return Err(PlenumError::invalid_input("'timeout_ms' must be at least 1").into());
-    }
     let binding = binding.in_project(input.selection.project_path.take());
-    let mut config = input.selection.resolve(&binding)?;
+    let mut config = find_connection(deadline, move || input.selection.resolve(&binding)).await?;
     if input.target_database.is_some() {
         config.database = input.target_database;
     }
@@ -144,7 +145,7 @@ pub async fn run(
     let capabilities = Capabilities {
         max_rows: input.max_rows,
         max_bytes: input.max_bytes,
-        timeout_ms: input.timeout_ms,
+        deadline,
         offset: input.offset,
         explain_format: input.explain_format,
     };

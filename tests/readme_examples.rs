@@ -9,6 +9,7 @@
 )]
 #![cfg(unix)]
 
+use plenum::{DatabaseType, ReadOnlySql};
 use std::path::Path;
 use std::process::Command;
 
@@ -47,4 +48,22 @@ fn readme_commands_are_valid() {
         assert!(!stdout.contains("INVALID_INPUT"), "{example}\nis not valid: {stdout}");
     }
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn readme_lists_exactly_the_statements_each_engine_permits() {
+    let readme = include_str!("../README.md");
+    for (name, engine) in [
+        ("PostgreSQL", DatabaseType::Postgres),
+        ("MySQL", DatabaseType::MySQL),
+        ("SQLite", DatabaseType::SQLite),
+        ("DuckDB", DatabaseType::DuckDB),
+        ("ClickHouse", DatabaseType::ClickHouse),
+    ] {
+        let refusal = ReadOnlySql::check("NOSUCH 1", engine).expect_err("must refuse").message();
+        let allowed = refusal.split_once("(allowed: ").and_then(|(_, rest)| rest.split_once(')'));
+        let allowed = allowed.expect("the refusal lists what is allowed").0.replace(", ", "`, `");
+        let row = format!("| {name} | `{allowed}` |\n");
+        assert!(readme.contains(&row), "README.md must have the row\n{row}");
+    }
 }

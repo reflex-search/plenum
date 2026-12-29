@@ -47,8 +47,20 @@ enum Command {
     Mcp(mcp::ServerFlags),
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// Exits without waiting for a password command or DNS lookup that outlived the call's time limit.
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return fail("", "unknown", ErrorInfo::new("INTERNAL_ERROR", error.to_string()))
+        }
+    };
+    let code = runtime.block_on(run());
+    runtime.shutdown_background();
+    code
+}
+
+async fn run() -> ExitCode {
     let command = match Cli::try_parse() {
         Ok(cli) => cli.command,
         Err(error) if error.use_stderr() => return usage_error(&error),

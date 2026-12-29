@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::engine::{
-    ColumnChange, ColumnInfo, ConnectionConfig, DefinitionChange, IntrospectOperation,
+    ColumnChange, ColumnInfo, ConnectionConfig, Deadline, DefinitionChange, IntrospectOperation,
     IntrospectResult, PrimaryKeyChange, SchemaDiff, TableDiff, TableInfo, ViewDiff, ViewInfo,
 };
 use crate::error::{PlenumError, Result};
@@ -12,9 +12,10 @@ async fn describe(
     config: &ConnectionConfig,
     database: Option<&str>,
     schema: Option<&str>,
+    deadline: Deadline,
 ) -> Result<(Vec<TableInfo>, Vec<ViewInfo>)> {
     let operation = IntrospectOperation::DescribeSchema;
-    match crate::engine::introspect(config, &operation, database, schema).await? {
+    match crate::engine::introspect(config, &operation, database, schema, deadline).await? {
         IntrospectResult::SchemaDetails { tables, views } => Ok((tables, views)),
         _ => Err(PlenumError::engine_error(
             config.engine.as_str(),
@@ -29,9 +30,10 @@ pub(super) async fn compute_schema_diff(
     target: &ConnectionConfig,
     database: Option<&str>,
     schema: Option<&str>,
+    deadline: Deadline,
 ) -> Result<SchemaDiff> {
-    let (base_tables, base_views) = describe(base, database, schema).await?;
-    let (target_tables, target_views) = describe(target, database, schema).await?;
+    let (base_tables, base_views) = describe(base, database, schema, deadline).await?;
+    let (target_tables, target_views) = describe(target, database, schema, deadline).await?;
 
     let (tables_added, tables_removed, tables_changed) = diff_tables(&base_tables, &target_tables);
     let (views_added, views_removed, views_changed) = diff_views(&base_views, &target_views);

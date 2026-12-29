@@ -9,11 +9,11 @@ use std::time::Instant;
 use dialoguer::{Input, Password, Select};
 
 use super::{
-    save, test, ConnectData, ConnectInput, ConnectionFields, ListedConnection, Outcome,
-    SaveLocation,
+    limits_only_a_test, save, test, ConnectData, ConnectInput, ConnectionFields, ListedConnection,
+    Outcome, SaveLocation,
 };
 use crate::commands::connection::{Binding, Credential, ExplicitConnection};
-use crate::commands::{elapsed_ms, Reply};
+use crate::commands::{elapsed_ms, start_deadline, Reply};
 use crate::config::{self, StoredConnection};
 use crate::engine::DatabaseType;
 use crate::error::{PlenumError, Result};
@@ -27,6 +27,9 @@ use crate::output::Metadata;
 pub async fn run(input: ConnectInput) -> Outcome {
     let start = Instant::now();
     let binding = Binding::default().in_project(input.project_path);
+    if input.timeout_ms.is_some() && !input.test {
+        return Err(limits_only_a_test().into());
+    }
     let described = input.fields != ConnectionFields::default() || input.save.is_some();
     if input.list {
         if described || input.test || input.name.is_some() {
@@ -38,7 +41,8 @@ pub async fn run(input: ConnectInput) -> Outcome {
         return Ok(list(start, &binding)?);
     }
     if input.test {
-        return test(None, input.name, input.fields, &binding).await;
+        let deadline = start_deadline(input.timeout_ms)?;
+        return test(None, input.name, input.fields, binding, deadline).await;
     }
     let (name, connection, location) = if described {
         let connection = ExplicitConnection::new(input.fields)?;

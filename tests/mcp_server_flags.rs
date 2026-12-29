@@ -246,8 +246,8 @@ fn a_locked_server_uses_the_bound_connection() {
             &flags,
             &[
                 ("query", sql.clone()),
-                ("introspect", json!({ "list_tables": true })),
-                ("connect", json!({})),
+                ("introspect", json!({ "list_tables": true, "timeout_ms": 60_000 })),
+                ("connect", json!({ "timeout_ms": 60_000 })),
                 ("query", json!({ "sql": "DELETE FROM users" })),
             ],
         );
@@ -345,7 +345,7 @@ fn a_server_with_unusable_flags_does_not_start() {
 }
 
 #[test]
-fn ceilings_bound_every_query() {
+fn ceilings_bound_every_call() {
     let project = Project::new("ceilings");
     let path = project.path("");
     let flags =
@@ -360,6 +360,10 @@ fn ceilings_bound_every_query() {
             ("query", json!({ "sql": sql, "max_rows": 3 })),
             ("query", json!({ "sql": sql, "timeout_ms": 901 })),
             ("query", json!({ "sql": sql, "max_bytes": 1_000_000 })),
+            ("introspect", json!({ "list_tables": true, "timeout_ms": 901 })),
+            ("connect", json!({ "timeout_ms": 901 })),
+            ("introspect", json!({ "list_tables": true, "timeout_ms": 900 })),
+            ("connect", json!({ "save": "local", "name": "new", "engine": "sqlite", "file": "x" })),
         ],
     );
     for outcome in &outcomes[..2] {
@@ -370,6 +374,10 @@ fn ceilings_bound_every_query() {
     outcomes[3].assert_error("INVALID_INPUT", "ceiling of 2");
     outcomes[4].assert_error("INVALID_INPUT", "ceiling of 900");
     assert_eq!(outcomes[5].data["rows"], json!([[1], [2]]), "a ceiling not set does not apply");
+    outcomes[6].assert_error("INVALID_INPUT", "ceiling of 900");
+    outcomes[7].assert_error("INVALID_INPUT", "ceiling of 900");
+    assert_eq!(outcomes[8].data["tables"], json!(["users"]));
+    assert_eq!(outcomes[9].data["saved"], json!(true), "saving takes no time limit");
 
     let max_bytes = [&flags[..4], &["--max-bytes", "5"]].concat();
     let outcome = project.call(&max_bytes, "query", &json!({ "sql": sql }));
@@ -381,11 +389,15 @@ fn the_agent_is_told_the_ceilings() {
     let project = Project::new("told");
     let unlimited = project.tools(&[]);
     let limited = project.tools(&["--max-rows", "50", "--timeout-ms", "7000"]);
-    assert_eq!((&unlimited[0], &unlimited[2]), (&limited[0], &limited[2]), "only query changes");
     let query = properties(&limited[1]);
-    for (name, ceiling) in [("max_rows", 50), ("timeout_ms", 7000)] {
-        assert_eq!(query[name]["maximum"], json!(ceiling));
-        let description = query[name]["description"].as_str().unwrap();
+    for (tool, name, ceiling) in [
+        (query, "max_rows", 50),
+        (query, "timeout_ms", 7000),
+        (properties(&limited[0]), "timeout_ms", 7000),
+        (properties(&limited[2]), "timeout_ms", 7000),
+    ] {
+        assert_eq!(tool[name]["maximum"], json!(ceiling));
+        let description = tool[name]["description"].as_str().unwrap();
         assert!(description.contains(&format!("ceiling is {ceiling}")), "{description}");
     }
     assert_eq!(query["max_bytes"], properties(&unlimited[1])["max_bytes"]);
@@ -521,7 +533,7 @@ mod duckdb_files {
                 ("introspect", json!({ "list_tables": true })),
                 ("introspect", json!({ "table": "users" })),
                 ("connect", json!({})),
-                ("query", json!({ "sql": slow, "timeout_ms": 50 })),
+                ("query", json!({ "sql": slow, "timeout_ms": 500 })),
             ],
         );
         assert_eq!(outcomes[0].data["rows"], json!([[7]]));

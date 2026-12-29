@@ -14,7 +14,7 @@
 )]
 #![cfg(feature = "sqlite")]
 
-use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
+use plenum::{Capabilities, ConnectionConfig, DatabaseEngine, Deadline};
 
 #[cfg(feature = "sqlite")]
 use plenum::engine::sqlite::SqliteEngine;
@@ -231,7 +231,7 @@ async fn test_cross_engine_max_rows_enforcement() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities {
         max_rows: Some(2),
-        timeout_ms: None,
+        deadline: Deadline::default(),
         offset: None,
         max_bytes: None,
         explain_format: None,
@@ -275,8 +275,14 @@ async fn test_cross_engine_schema_introspection_structure() {
     let temp_file = create_test_sqlite_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    let result =
-        SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok());
 
     let IntrospectResult::TableList { tables: table_names } = result.unwrap() else {
@@ -292,6 +298,7 @@ async fn test_cross_engine_schema_introspection_structure() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(table_result.is_ok());
@@ -328,7 +335,7 @@ async fn test_cross_engine_connection_validation_structure() {
     let temp_file = create_test_sqlite_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    let result = SqliteEngine::validate_connection(&config).await;
+    let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok());
 
     let conn_info = result.unwrap();
@@ -390,7 +397,7 @@ async fn test_cross_engine_missing_table_error() {
 async fn test_cross_engine_connection_failure() {
     let config = ConnectionConfig::sqlite(std::path::PathBuf::from("/nonexistent/path/db.sqlite"));
 
-    let result = SqliteEngine::validate_connection(&config).await;
+    let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err(), "Invalid path should fail connection");
 
     let err = result.unwrap_err();
@@ -432,8 +439,14 @@ async fn test_json_serialization_of_schema_info() {
     let temp_file = create_test_sqlite_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    let result =
-        SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok());
 
     let introspect_result = result.unwrap();
@@ -478,12 +491,24 @@ async fn test_deterministic_introspection() {
     let temp_file = create_test_sqlite_db();
     let config = ConnectionConfig::sqlite(temp_file.clone());
 
-    let result1 = SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
-    let result2 = SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
+    let result1 = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
+    let result2 = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
 
     let IntrospectResult::TableList { tables: tables1 } = result1 else {
         panic!("Expected TableList result")
