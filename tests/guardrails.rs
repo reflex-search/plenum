@@ -124,6 +124,15 @@ fn repository_docs_link_only_to_files_that_exist() {
     assert_clean(&found);
 }
 
+#[test]
+fn repository_mcp_config_works_on_any_machine() {
+    let config = fs::read_to_string(repo().join(".mcp.json")).unwrap();
+    assert!(
+        !config.contains("\"/"),
+        "use ${{VAR:-default}} instead of an absolute path:\n{config}"
+    );
+}
+
 fn lines(rule: Rule, files: &[(&str, &str)]) -> Vec<usize> {
     let files = files.iter().map(|(path, text)| ((*path).to_string(), (*text).to_string()));
     rule(&Tree::new(files)).iter().map(|v| v.line).collect()
