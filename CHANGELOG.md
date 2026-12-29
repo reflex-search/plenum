@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+---
+
+## [5.0.0] - 2026-12-29
+
 ### Breaking
 
 - MySQL: a value has the same JSON form with and without parameters, decided by the column's type. Without parameters every value was a string: integers, `FLOAT`, `DOUBLE` and `YEAR` are now numbers, also in `SHOW` and `EXPLAIN`, and `DATETIME` and `TIMESTAMP` are written `2024-01-02T03:04:05`. With parameters, a `DATE` is `2024-01-02` instead of `2024-01-02T00:00:00.000000`, hours have two digits, and a fraction of a second appears only when there is one, with three or six digits as on PostgreSQL. A `FLOAT` keeps every digit, where it had six without parameters. `DECIMAL` is still an exact string
