@@ -110,6 +110,20 @@ fn repository_docs_name_only_paths_that_exist() {
     assert_clean(&found);
 }
 
+#[test]
+fn repository_docs_link_only_to_files_that_exist() {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(repo()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "md") {
+            let doc = path.file_name().unwrap().to_string_lossy();
+            let text = fs::read_to_string(&path).unwrap();
+            found.extend(rules::doc_links(&doc, &text, |target| repo().join(target).exists()));
+        }
+    }
+    assert_clean(&found);
+}
+
 fn lines(rule: Rule, files: &[(&str, &str)]) -> Vec<usize> {
     let files = files.iter().map(|(path, text)| ((*path).to_string(), (*text).to_string()));
     rule(&Tree::new(files)).iter().map(|v| v.line).collect()
@@ -417,6 +431,18 @@ fn doc_paths_flag_only_missing_paths() {
     ] {
         assert!(missing(fine).is_empty(), "{fine}");
     }
+}
+
+#[test]
+fn doc_links_flag_only_missing_relative_targets() {
+    let missing = |text: &str| {
+        let found = rules::doc_links("X.md", text, |target| ["A.md", "schemas/"].contains(&target));
+        found.iter().map(|v| v.line).collect::<Vec<_>>()
+    };
+    assert_eq!(missing("[a](A.md)\n[a](A.md) or [b](LICENSE-MIT)"), [2]);
+    assert_eq!(missing("[b](gone/B.md#part)"), [1]);
+    let fine = "[a](A.md#part) [b](schemas/) [c](#part) [d](https://x.org/y) [e](mailto:a@x.org)";
+    assert!(missing(fine).is_empty());
 }
 
 /// Snippets with the clippy or rustc lint that must reject them.
