@@ -299,7 +299,7 @@ fn hidden_file_writes_are_refused_without_effect(dsn_var: &str) {
         (template.replace("<path>", &path), format!("SELECT LOAD_FILE('{path}') IS NULL"))
     })
     .collect();
-    assert_refused_without_effect(&dsn, &cases, &Value::from("1"));
+    assert_refused_without_effect(&dsn, &cases, &Value::from(1));
 }
 mysql_matrix!(
     mysql80_hidden_file_writes_are_refused_without_effect,
@@ -327,7 +327,7 @@ fn hidden_second_statement_cannot_leave_read_only_mode(dsn_var: &str) {
             )
         })
         .collect();
-    assert_refused_without_effect(&dsn, &cases, &Value::from("1"));
+    assert_refused_without_effect(&dsn, &cases, &Value::from(1));
 }
 mysql_matrix!(
     mysql80_hidden_second_statement_cannot_leave_read_only_mode,

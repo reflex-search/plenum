@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use mysql_async::prelude::{Protocol, Queryable};
-use mysql_async::{Conn, Params};
+use mysql_async::{Conn, Params, Value};
 
 use super::error::{engine_error, is_not_preparable, query_error};
 use super::values::{json_to_param, row_to_json};
@@ -65,32 +65,32 @@ async fn dispatch(
         return Ok(QueryResult { plan: Some(plan), ..QueryResult::default() });
     }
 
-    if params.is_empty() {
-        return run_text(conn, statement.as_str(), "execute query", caps).await;
-    }
     let params = params.iter().map(json_to_param).collect::<Result<_>>()?;
-    let result = conn.exec_iter(statement.as_str(), Params::Positional(params)).await;
-    read(result, "execute query", caps).await
+    run_statement(conn, statement.as_str(), params, "execute query", caps).await
 }
 
-/// Run one statement over the text protocol, which transaction control needs.
+/// Run one statement over the binary protocol, which sends each value in its own type.
 ///
-/// The protocol runs every statement in the string, so the server must first
-/// parse it as a single one.
-pub(super) async fn run_text(
+/// Some statements, such as transaction control, only run over the text protocol. That one runs
+/// every statement in the string, but a server that finds a statement not preparable has parsed
+/// it as a single one.
+pub(super) async fn run_statement(
     conn: &mut Conn,
     sql: &str,
+    params: Vec<Value>,
     action: &str,
     caps: &Capabilities,
 ) -> Result<QueryResult> {
     match conn.prep(sql).await {
-        Ok(_) => {}
-        Err(e) if is_not_preparable(&e) => {
-            conn.query_drop(sql::CLEAR_DIAGNOSTICS).await.map_err(|e| query_error(action, &e))?;
+        Ok(prepared) => {
+            read(conn.exec_iter(prepared, Params::Positional(params)).await, action, caps).await
         }
-        Err(e) => return Err(query_error(action, &e)),
+        Err(e) if params.is_empty() && is_not_preparable(&e) => {
+            conn.query_drop(sql::CLEAR_DIAGNOSTICS).await.map_err(|e| query_error(action, &e))?;
+            read(conn.query_iter(sql).await, action, caps).await
+        }
+        Err(e) => Err(query_error(action, &e)),
     }
-    read(conn.query_iter(sql).await, action, caps).await
 }
 
 /// Read rows until a limit is reached. The rest stays unread.

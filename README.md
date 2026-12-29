@@ -366,6 +366,8 @@ plenum query --name prod --sql "
 
 Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
 
+MySQL values take the JSON form of their column's type, with or without `--param`: integers, `FLOAT`, `DOUBLE` and `YEAR` are numbers, `DECIMAL` is an exact string, and dates and times are strings such as `2024-01-02`, `01:02:03.500` and `2024-01-02T03:04:05`.
+
 **Read-Only Enforcement:**
 - ✅ SELECT queries are permitted
 - ✅ SHOW, DESCRIBE, PRAGMA statements are permitted
