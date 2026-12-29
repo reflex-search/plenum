@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 
 - MySQL: a value has the same JSON form with and without parameters, decided by the column's type. Without parameters every value was a string: integers, `FLOAT`, `DOUBLE` and `YEAR` are now numbers, also in `SHOW` and `EXPLAIN`, and `DATETIME` and `TIMESTAMP` are written `2024-01-02T03:04:05`. With parameters, a `DATE` is `2024-01-02` instead of `2024-01-02T00:00:00.000000`, hours have two digits, and a fraction of a second appears only when there is one, with three or six digits as on PostgreSQL. A `FLOAT` keeps every digit, where it had six without parameters. `DECIMAL` is still an exact string
-- `timeout_ms` limits the whole call, connecting included, not only the query. Not connecting in time is `CONNECTION_FAILED`
+- `timeout_ms` limits the whole call: looking up the password, connecting and the work. It started only once the connection was open. Not connecting in time is `CONNECTION_FAILED`, and running out of time afterwards is `QUERY_TIMEOUT`
+- `plenum mcp --timeout-ms` is a ceiling for `query`, `introspect` and the test of `connect`, not only for `query`
 
 ### Security
 
@@ -18,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `introspect` and `connect --test` take `timeout_ms`, and `plenum mcp --timeout-ms` is a ceiling for all three tools
+- `introspect` and `connect --test` take `--timeout-ms`, and the MCP `introspect` and `connect` tools take `timeout_ms`. There is still no limit when none is given
 - PostgreSQL: `query` accepts `SHOW`: `SHOW ALL`, one setting such as `SHOW server_version`, `SHOW TIME ZONE`, `SHOW TRANSACTION ISOLATION LEVEL` and `SHOW SESSION AUTHORIZATION`. The README said that it was permitted, but it was refused
 
 ### Changed
@@ -29,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A server that accepts a connection and never answers made a call hang despite `timeout_ms`, and the MCP server with it. So did a password command or keychain that does not return
+- A server that accepts a connection and never answers made a call hang despite `timeout_ms`, and the MCP server with it. So did a password command, keychain or DNS lookup that does not return. Plenum stops waiting for the command but does not kill it
 - The README lists what `query` permits on each engine. It named `SHOW`, `DESCRIBE` and `PRAGMA` for all of them
 - Both license texts are included, as `LICENSE-MIT` and `LICENSE-APACHE`. Only the MIT text was, although the license is MIT or Apache-2.0
 - The repository's `.mcp.json` no longer names paths of one machine. It starts `plenum` from `PATH`, or the binary in `PLENUM_BIN`
