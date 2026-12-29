@@ -1,4 +1,4 @@
-use super::{assert_accepted, assert_rejected};
+use super::{assert_accepted, assert_reasons, assert_rejected};
 use crate::engine::DatabaseType::SQLite;
 
 #[test]
@@ -203,6 +203,51 @@ fn functions_with_side_effects_are_rejected() {
             "SELECT 'load_extension'('x')",
             "SELECT fts3_tokenizer('x', x'00')",
             "SELECT optimize(docs) FROM docs",
+        ],
+    );
+}
+
+#[test]
+fn a_refusal_says_what_caused_it() {
+    assert_reasons(
+        SQLite,
+        &[
+            (
+                "SELECT Update FROM t",
+                "it contains the word UPDATE, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as \"Update\"",
+            ),
+            (
+                "SELECT load_extension('x')",
+                "it calls the function load_extension, which can have side effects or run SQL \
+                 that this check cannot see",
+            ),
+            (
+                "SELECT * FROM [pragma_user_version](42)",
+                "pragma_user_version is not on the list of pragma tables that only read",
+            ),
+            ("PRAGMA", "nothing follows PRAGMA"),
+            (
+                "PRAGMA journal_mode = WAL",
+                "this pragma is allowed only in the form PRAGMA journal_mode",
+            ),
+            (
+                "PRAGMA table_info",
+                "this pragma is allowed only in the form PRAGMA table_info(argument)",
+            ),
+            (
+                "PRAGMA quick_check = 1",
+                "this pragma is allowed only in the form PRAGMA quick_check or \
+                 PRAGMA quick_check(argument)",
+            ),
+            ("PRAGMA optimize", "PRAGMA optimize is not on the list of pragmas that only read"),
+            ("PRAGMA main.table_info(t)", "PRAGMA takes no schema name here; leave it out"),
+            (
+                "EXPLAIN DELETE FROM t",
+                "the statement after EXPLAIN starts with DELETE, which is not a known read \
+                 statement here (allowed: SELECT, WITH, PRAGMA)",
+            ),
+            ("BEGIN IMMEDIATE", "this form of BEGIN is not known to be read-only"),
         ],
     );
 }

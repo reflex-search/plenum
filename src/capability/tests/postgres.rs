@@ -1,4 +1,4 @@
-use super::{assert_accepted, assert_rejected};
+use super::{assert_accepted, assert_multi_statement, assert_reasons, assert_rejected};
 use crate::engine::DatabaseType::Postgres;
 
 #[test]
@@ -363,4 +363,123 @@ fn names_that_only_contain_a_forbidden_name_are_accepted() {
 #[test]
 fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
     assert_rejected(Postgres, &["WITH x AS (SELECT 1) COPY (SELECT 1) TO PROGRAM 'x'"]);
+}
+
+#[test]
+fn show_of_settings_is_accepted() {
+    assert_accepted(
+        Postgres,
+        &[
+            "SHOW server_version",
+            "show Server_Version;",
+            "SHOW ALL",
+            "SHOW \"server_version\"",
+            "SHOW plpgsql.variable_conflict",
+            "SHOW \"plpgsql\" . \"variable_conflict\"",
+            "SHOW TIME ZONE",
+            "SHOW TRANSACTION ISOLATION LEVEL",
+            "SHOW SESSION AUTHORIZATION",
+            "/* a */ SHOW -- b\n server_version /* c */ ;",
+        ],
+    );
+}
+
+#[test]
+fn anything_else_after_show_is_rejected() {
+    assert_rejected(
+        Postgres,
+        &[
+            "SHOW",
+            "SHOW ;",
+            "SHOW ALL INTO t",
+            "SHOW server_version INTO t",
+            "SHOW ALL ALL",
+            "SHOW TABLES FROM x",
+            "SHOW CREATE TABLE t",
+            "SHOW a, b",
+            "SHOW a.",
+            "SHOW .a",
+            "SHOW a.b.c",
+            "SHOW a.b c",
+            "SHOW a = 1",
+            "SHOW 'server_version'",
+            "SHOW $$server_version$$",
+            "SHOW $1",
+            "SHOW 1",
+            "SHOW *",
+            "SHOW TIME ZONE 'UTC'",
+            "SHOW TIME ZONE ALL",
+            "SHOW TIME.ZONE x",
+            "SHOW \"TIME\" \"ZONE\"",
+            "SHOW TRANSACTION ISOLATION",
+            "SHOW TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SHOW SESSION AUTHORIZATION postgres",
+            "SHOW lo_export(1, '/tmp/x')",
+            "SHOW pg_reload_conf()",
+            "SHOW (server_version)",
+            "SHOW (SELECT nextval('s'))",
+            "SHOW a /* x */ DROP TABLE t",
+            "SHOW a -- x\n DELETE FROM t",
+            "SHOW a --\rDROP TABLE t",
+            "SHOW a /* /* */ ' */ DROP TABLE t --'",
+            "SHOW U&\"server\\005fversion\"",
+            "SHOW \"a",
+            "WITH x AS (SHOW ALL) DELETE FROM t",
+            "EXPLAIN SHOW server_version",
+            "EXPLAIN ANALYZE SHOW ALL",
+            "EXPLAIN (FORMAT JSON) SHOW ALL",
+        ],
+    );
+    assert_multi_statement(
+        Postgres,
+        &["SHOW x; DROP TABLE t", "SHOW ALL; SHOW ALL", "SHOW \"a;b\"; DELETE FROM t"],
+    );
+}
+
+#[test]
+fn a_refusal_says_what_caused_it() {
+    let show = "SHOW reads only settings here: SHOW ALL, SHOW and one setting's name, \
+                SHOW TIME ZONE, SHOW TRANSACTION ISOLATION LEVEL or SHOW SESSION AUTHORIZATION, \
+                with nothing after it";
+    assert_reasons(
+        Postgres,
+        &[
+            (
+                "SELECT Load FROM t",
+                "it contains the word LOAD, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as \"load\"",
+            ),
+            (
+                "SELECT a, NextVal('s') FROM t",
+                "it calls the function nextval, which can have side effects or run SQL that this \
+                 check cannot see",
+            ),
+            (
+                "SELECT * FROM dblink('c', 'q')",
+                "it calls the function dblink, which can have side effects or run SQL that this \
+                 check cannot see",
+            ),
+            ("SELECT * FROM t FOR UPDATE", "it locks rows with FOR UPDATE; leave that clause out"),
+            (
+                "SELECT * FROM t FOR NO KEY UPDATE NOWAIT",
+                "it locks rows with FOR NO KEY UPDATE; leave that clause out",
+            ),
+            ("SELECT * FROM t FOR SHARE", "it locks rows with FOR SHARE; leave that clause out"),
+            (
+                "SELECT * FROM t FOR KEY SHARE",
+                "it locks rows with FOR KEY SHARE; leave that clause out",
+            ),
+            ("SHOW ALL INTO t", show),
+            ("SHOW", show),
+            (
+                "EXPLAIN SHOW ALL",
+                "the statement after EXPLAIN starts with SHOW, which is not a known read \
+                 statement here (allowed: SELECT, WITH)",
+            ),
+            ("EXPLAIN", "the statement after EXPLAIN is missing"),
+            ("EXPLAIN (ANALYZE", "the options of EXPLAIN do not end"),
+            ("BEGIN READ WRITE", "this form of BEGIN is not known to be read-only"),
+            ("SELECT /* x", "comment does not end (at byte 7)"),
+        ],
+    );
 }

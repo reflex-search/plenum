@@ -4,6 +4,9 @@ mod functions;
 
 use functions::{AGGREGATE_FUNCTIONS, COMBINATORS, FUNCTIONS};
 
+use super::refusal::{
+    in_double_quotes, judge, refuse_words, require_more_than_one_word, Statement, Verdict,
+};
 use super::token::{after, lex, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token};
 
 pub const DIALECTS: &[Dialect] = &[DIALECT];
@@ -112,24 +115,39 @@ pub struct Placeholder {
     pub data_type: String,
 }
 
-pub fn is_read_only(statement: &[Token]) -> bool {
-    reads_only(statement) && unreviewed_call(statement).is_none()
+/// The words that may start a statement.
+pub const STATEMENTS: &[Statement] = &[
+    ("SELECT", check_read),
+    ("WITH", check_read),
+    ("EXPLAIN", check_explain),
+    ("SHOW", check_read),
+    ("DESCRIBE", check_read),
+    ("DESC", check_read),
+    ("EXISTS", check_read),
+];
+
+const QUERIES: &[Statement] = &[("SELECT", check_read), ("WITH", check_read)];
+
+fn check_read(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_words(statement, WRITE_WORDS, &[], in_double_quotes)?;
+    refuse_clauses(statement)?;
+    match unreviewed_call(statement) {
+        None => Ok(()),
+        Some(call) if call.is_name() => Err(format!(
+            "the function '{}' is not on the list of functions that only read, or not with this \
+             first argument",
+            call.text
+        )),
+        Some(_) => Err("it calls something that is not a plain function name".to_string()),
+    }
 }
 
-/// The name of the first function that alone makes the statement unacceptable, as it is written.
-pub fn refused_function<'a>(statement: &[Token<'a>]) -> Option<&'a str> {
-    let call = unreviewed_call(statement).filter(|_| reads_only(statement))?;
-    call.is_name().then_some(call.text)
-}
-
-fn reads_only(statement: &[Token]) -> bool {
-    let reads = explained(statement).map_or_else(
-        || is_select(statement) || is_show(statement) || is_description(statement),
-        is_select,
-    );
-    reads
-        && !statement.iter().any(|token| token.is_one_of(WRITE_WORDS))
-        && !has_output_or_settings_clause(statement)
+/// The kind and the settings of `EXPLAIN` are judged with the statement after them.
+fn check_explain(statement: &[Token]) -> Verdict {
+    let explained = explained(statement).unwrap_or_default();
+    judge(explained, QUERIES, "the statement after EXPLAIN")?;
+    check_read(statement)
 }
 
 /// The statement after `EXPLAIN`, its kind and its settings.
@@ -148,30 +166,28 @@ pub fn explained<'t, 'a>(statement: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> 
     Some(rest)
 }
 
-fn is_select(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_one_of(&["SELECT", "WITH"]))
-}
-
-fn is_show(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_word("SHOW"))
-}
-
-fn is_description(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_one_of(&["DESCRIBE", "DESC", "EXISTS"]))
-}
-
 /// `SETTINGS` could lift limits, `FORMAT` changes the answer, and `PARALLEL WITH` adds a statement.
-fn has_output_or_settings_clause(statement: &[Token]) -> bool {
-    statement.iter().enumerate().any(|(index, token)| {
+fn refuse_clauses(statement: &[Token]) -> Verdict {
+    for (index, token) in statement.iter().enumerate() {
         let rest = statement.get(index + 1..).unwrap_or_default();
         let names_a_setting_or_format = match rest {
             [name, equals, ..] if equals.is_symbol("=") => name.is_name(),
             [name, ..] => name.is_name() && !name.is_one_of(WORDS_AFTER_A_NAME),
             [] => false,
         };
-        names_a_setting_or_format && token.is_one_of(&["SETTINGS", "FORMAT"])
-            || token.is_word("PARALLEL") && after(rest, &["WITH"]).is_some()
-    })
+        if names_a_setting_or_format && token.is_one_of(&["SETTINGS", "FORMAT"]) {
+            return Err(format!(
+                "it has a {} clause, which could lift limits or change the output; leave it out, \
+                 or if it is meant as a name, quote it as {}",
+                token.text.to_uppercase(),
+                in_double_quotes(token.text)
+            ));
+        }
+        if token.is_word("PARALLEL") && after(rest, &["WITH"]).is_some() {
+            return Err("PARALLEL WITH adds a second statement".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Every name before a parenthesis or after `APPLY` must be in a list, wherever it stands: no

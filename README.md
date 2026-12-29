@@ -367,15 +367,31 @@ plenum query --name prod --sql "
 Useful flags: `--param` binds one value to the next placeholder (repeat it; on ClickHouse, to the next new name among its `{name:Type}` placeholders, where a value that the server would change to fit the type is refused), `--offset` pages with `--max-rows`, `--max-bytes` caps the result size, `--check-only` tests the SQL without connecting, `--explain-format structured` returns a plan tree. `plenum query --help` lists them all.
 
 **Read-Only Enforcement:**
-- ✅ SELECT queries are permitted
-- ✅ SHOW, DESCRIBE, PRAGMA statements are permitted
-- ✅ EXPLAIN queries are permitted
-- ❌ INSERT, UPDATE, DELETE operations are **rejected**
-- ❌ CREATE, DROP, ALTER operations are **rejected**
-- ❌ Row locks (`FOR UPDATE`), `nextval` and functions with side effects are **rejected**
-- ❌ SQL whose meaning depends on a server setting is **rejected**. Write a quote inside text as `''`, not `\'`
 
-**For write operations:** Plenum will reject the query with a helpful error message. Construct the SQL and present it to the user for manual execution.
+A statement is permitted only if it starts with one of these words and passes the rules below:
+
+| Engine | Permitted |
+|--------|-----------|
+| PostgreSQL | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| MySQL | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `DESC`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| SQLite | `SELECT`, `WITH`, `EXPLAIN`, `PRAGMA`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| DuckDB | `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `SUMMARIZE`, `PRAGMA`, `EXPLAIN`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE` |
+| ClickHouse | `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `DESC`, `EXISTS` |
+
+- PostgreSQL's `SHOW` reads settings, such as `SHOW server_version` or `SHOW ALL`. Use `plenum introspect` for tables
+- `PRAGMA` is permitted only for pragmas on a list, and only in the form that reads
+- `EXPLAIN` is permitted before `SELECT` and `WITH`. SQLite also permits it before `PRAGMA`, and DuckDB before `PRAGMA`, `SHOW`, `DESCRIBE` and `SUMMARIZE`
+- `BEGIN` and `START` are permitted only without a mode that allows writing
+
+These are **rejected**:
+
+- Every other statement: `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, `ALTER`, `COPY`, `CALL` and `SET`, but also reads that are written as `TABLE x`, `VALUES (1)` or `(SELECT 1)`
+- Words that can write, such as `UPDATE` or `INTO`, anywhere outside quotes. Quote a column that has such a name: `"update"`, or with backquotes on MySQL
+- Row locks (`FOR UPDATE`, `FOR SHARE`) on PostgreSQL and MySQL
+- `nextval` and other functions with side effects. On ClickHouse, every function that is not on a reviewed list, and the clauses `SETTINGS` and `FORMAT`
+- SQL whose meaning depends on a server setting. Write a quote inside text as `''`, not `\'`
+
+The error message says which of these rules refused the statement, so an agent can correct a read. **For write operations**, present the SQL from the message to the user for manual execution.
 
 ## Output Format
 
@@ -403,7 +419,7 @@ All commands output structured JSON to stdout:
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nCREATE TABLE users (id INT)"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query: the statement starts with CREATE, which is not a known read statement here (allowed: SELECT, WITH, EXPLAIN, SHOW, BEGIN, START, COMMIT, ROLLBACK, SAVEPOINT, RELEASE). Please run this query manually:\n\nCREATE TABLE users (id INT)"
   }
 }
 ```
@@ -451,7 +467,7 @@ Plenum returns stable, machine-parseable error codes. Agents should check the `e
   "command": "query",
   "error": {
     "code": "CAPABILITY_VIOLATION",
-    "message": "Capability violation: Plenum is read-only and cannot execute this query. Please run this query manually:\n\nINSERT INTO users (name) VALUES ('Alice')"
+    "message": "Capability violation: Plenum is read-only and cannot execute this query: it calls the function nextval, which can have side effects or run SQL that this check cannot see. Please run this query manually:\n\nSELECT nextval('users_id_seq')"
   }
 }
 ```

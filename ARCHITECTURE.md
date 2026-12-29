@@ -29,7 +29,7 @@ A command chooses its connection in `src/commands/connection.rs`. There are four
 `ReadOnlySql::check` is the only way to build the type that engines accept. It works in two steps:
 
 1. `src/capability/token.rs` splits the text into tokens using the engine's own lexical rules. Text without one certain reading is refused. Where a server setting changes the reading, such as MySQL's `NO_BACKSLASH_ESCAPES`, the statement must pass under every setting.
-2. The engine's rules in `src/capability/<engine>.rs` judge the tokens: allowed statement kinds, forbidden words and forbidden functions.
+2. The engine's rules in `src/capability/<engine>.rs` judge the tokens: allowed statement kinds, forbidden words and forbidden functions. Each rule returns its reason with its verdict, so the message in a refusal always names the rule that caused it. `src/capability/refusal.rs` holds the wording.
 
 Each engine then opens a read-only session or file as a second barrier. `SECURITY.md` explains what neither can stop.
 

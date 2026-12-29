@@ -1,4 +1,4 @@
-use super::{assert_accepted, assert_multi_statement, assert_rejected};
+use super::{assert_accepted, assert_multi_statement, assert_reasons, assert_rejected};
 use crate::engine::DatabaseType::MySQL;
 
 #[test]
@@ -284,4 +284,62 @@ fn only_real_explain_options_are_skipped() {
 #[test]
 fn a_write_word_followed_by_a_parenthesis_is_still_a_write() {
     assert_rejected(MySQL, &["WITH x AS (SELECT 1) UPDATE (t) SET a = 1"]);
+}
+
+#[test]
+fn describe_of_a_name_that_looks_like_a_query_stays_accepted() {
+    assert_accepted(MySQL, &["DESCRIBE SELECT a FOR SHARE", "DESC analyze", "DESC a.b 'c'"]);
+}
+
+#[test]
+fn a_refusal_says_what_caused_it() {
+    assert_reasons(
+        MySQL,
+        &[
+            (
+                "SELECT Update FROM t",
+                "it contains the word UPDATE, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as `Update`",
+            ),
+            (
+                "SHOW TABLES INTO x",
+                "it contains the word INTO, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as `INTO`",
+            ),
+            (
+                "DESC load",
+                "it contains the word LOAD, which is refused everywhere outside quotes; \
+                 if it is meant as a name, quote it as `load`",
+            ),
+            (
+                "SELECT GET_LOCK('x', 1)",
+                "it calls the function get_lock, which can have side effects or run SQL that this \
+                 check cannot see",
+            ),
+            (
+                "SELECT sys_\u{e9}xec('id')",
+                "it calls the function sys_\u{e9}xec, whose name MySQL may read as another one \
+                 because it is not plain ASCII",
+            ),
+            ("SELECT * FROM t FOR UPDATE", "it locks rows with FOR UPDATE; leave that clause out"),
+            ("SELECT * FROM t FOR SHARE", "it locks rows with FOR SHARE; leave that clause out"),
+            (
+                "SELECT * FROM t LOCK IN SHARE MODE",
+                "it locks rows with LOCK IN SHARE MODE; leave that clause out",
+            ),
+            ("SHOW", "nothing follows SHOW"),
+            ("DESC", "nothing follows DESC"),
+            (
+                "DESCRIBE users (a)",
+                "what follows DESCRIBE is not just a name, and it starts with users, which is not \
+                 a known read statement here (allowed: SELECT, WITH)",
+            ),
+            (
+                "EXPLAIN DELETE FROM t",
+                "the statement after EXPLAIN starts with DELETE, which is not a known read \
+                 statement here (allowed: SELECT, WITH)",
+            ),
+            ("START TRANSACTION READ WRITE", "this form of START is not known to be read-only"),
+        ],
+    );
 }

@@ -1,5 +1,9 @@
 //! `MySQL` rules.
 
+use super::refusal::{
+    judge, refuse_functions, refuse_row_locks, refuse_words, require_known_form,
+    require_more_than_one_word, Statement, Verdict,
+};
 use super::token::{
     after, called_names, matches_any, Comments, Dialect, DoubleQuotes, Kind, Sigils, Token,
 };
@@ -50,14 +54,29 @@ const FORBIDDEN_FUNCTION_FAMILIES: &[&str] = &[
     "VERSION_TOKENS_",
 ];
 
-pub fn is_read_only(statement: &[Token]) -> bool {
-    if let Some(inner) = explained(statement) {
-        return is_query(inner);
-    }
-    is_query(statement)
-        || is_show(statement)
-        || is_describe(statement)
-        || is_transaction_control(statement)
+const ROW_LOCKS: &[&[&str]] =
+    &[&["FOR", "UPDATE"], &["FOR", "SHARE"], &["LOCK", "IN", "SHARE", "MODE"]];
+
+/// The words that may start a statement.
+pub const STATEMENTS: &[Statement] = &[
+    ("SELECT", check_query),
+    ("WITH", check_query),
+    ("EXPLAIN", check_explain),
+    ("SHOW", check_show),
+    ("DESCRIBE", check_describe),
+    ("DESC", check_describe),
+    ("BEGIN", check_transaction_control),
+    ("START", check_transaction_control),
+    ("COMMIT", check_transaction_control),
+    ("ROLLBACK", check_transaction_control),
+    ("SAVEPOINT", check_transaction_control),
+    ("RELEASE", check_transaction_control),
+];
+
+const QUERIES: &[Statement] = &[("SELECT", check_query), ("WITH", check_query)];
+
+fn check_explain(statement: &[Token]) -> Verdict {
+    judge(explained(statement).unwrap_or_default(), QUERIES, "the statement after EXPLAIN")
 }
 
 /// The statement after `EXPLAIN` and its options.
@@ -77,47 +96,60 @@ fn without_explain_options<'t, 'a>(mut rest: &'t [Token<'a>]) -> &'t [Token<'a>]
     }
 }
 
-fn is_query(statement: &[Token]) -> bool {
-    matches!(statement, [first, _, ..] if first.is_one_of(&["SELECT", "WITH"]))
-        && !has_write_word(statement)
-        && !statement.windows(2).any(|window| after(window, &["FOR", "SHARE"]).is_some())
-        && calls_only_reads(statement)
+fn check_query(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_row_locks(statement, ROW_LOCKS)?;
+    refuse_write_words(statement)?;
+    check_functions(statement)
 }
 
-fn is_show(statement: &[Token]) -> bool {
-    after(statement, &["SHOW"]).is_some_and(|rest| {
-        !rest.is_empty()
-            && !rest.iter().any(|token| token.is_word("INTO"))
-            && calls_only_reads(rest)
-    })
+fn check_show(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    refuse_words(statement, &["INTO"], &[], in_backquotes)?;
+    check_functions(statement)
 }
 
-fn is_describe(statement: &[Token]) -> bool {
-    let described = after(statement, &["DESCRIBE"]).or_else(|| after(statement, &["DESC"]));
-    described.is_some_and(|rest| {
-        is_query(without_explain_options(rest))
-            || !rest.is_empty()
-                && !has_write_word(rest)
-                && rest.iter().all(|token| {
-                    token.is_name() || token.kind == Kind::Text || token.is_symbol(".")
-                })
-    })
+fn check_describe(statement: &[Token]) -> Verdict {
+    require_more_than_one_word(statement)?;
+    let described = statement.get(1..).unwrap_or_default();
+    let has_only_names = described
+        .iter()
+        .all(|token| token.is_name() || token.kind == Kind::Text || token.is_symbol("."));
+    if has_only_names {
+        return refuse_write_words(described);
+    }
+    judge(
+        without_explain_options(described),
+        QUERIES,
+        "what follows DESCRIBE is not just a name, and it",
+    )
 }
 
-fn has_write_word(statement: &[Token]) -> bool {
-    statement.iter().enumerate().any(|(index, token)| {
-        let called = statement.get(index + 1).is_some_and(|next| next.is_symbol("("));
-        token.is_one_of(WRITE_WORDS) && !(called && token.is_one_of(&["REPLACE", "INSERT"]))
-    })
+fn refuse_write_words(statement: &[Token]) -> Verdict {
+    refuse_words(statement, WRITE_WORDS, &["REPLACE", "INSERT"], in_backquotes)
+}
+
+fn in_backquotes(name: &str) -> String {
+    format!("`{name}`")
 }
 
 /// Refuses non-ASCII names too: the server folds some of them to ASCII ones.
-fn calls_only_reads(statement: &[Token]) -> bool {
-    called_names(statement).all(|name| {
-        name.is_ascii()
-            && !FORBIDDEN_FUNCTIONS.contains(&name.as_str())
-            && !FORBIDDEN_FUNCTION_FAMILIES.iter().any(|family| name.starts_with(family))
+fn check_functions(statement: &[Token]) -> Verdict {
+    refuse_functions(statement, |name| {
+        FORBIDDEN_FUNCTIONS.contains(&name)
+            || FORBIDDEN_FUNCTION_FAMILIES.iter().any(|family| name.starts_with(family))
+    })?;
+    called_names(statement).find(|name| !name.is_ascii()).map_or(Ok(()), |name| {
+        Err(format!(
+            "it calls the function {}, whose name MySQL may read as another one because it is \
+             not plain ASCII",
+            name.to_lowercase()
+        ))
     })
+}
+
+fn check_transaction_control(statement: &[Token]) -> Verdict {
+    require_known_form(statement, is_transaction_control(statement))
 }
 
 fn is_transaction_control(statement: &[Token]) -> bool {
