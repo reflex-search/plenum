@@ -7,7 +7,7 @@ Plenum runs SQL written by an AI agent and refuses anything that could change da
 It enforces:
 
 - **Read-only access.** Every statement passes a check before any connection opens, and every session or database file is opened read-only.
-- **Limits.** `max_rows`, `max_bytes` and `timeout_ms`, when given. `plenum mcp --max-rows`, `--max-bytes` and `--timeout-ms` set ceilings that a call cannot exceed.
+- **Limits.** `max_rows`, `max_bytes` and `timeout_ms`, when given. `plenum mcp --max-rows`, `--max-bytes` and `--timeout-ms` set ceilings that a call cannot exceed. A time limit covers connecting too, but does not kill a `password_command` that is still running.
 - **One connection**, when the MCP server runs with `--locked`.
 - **Credential references.** The MCP `connect` tool refuses plaintext passwords. Passwords never appear in output or errors.
 

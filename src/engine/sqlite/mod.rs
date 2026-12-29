@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use crate::capability::ReadOnlySql;
 use crate::engine::file_access::write_access;
 use crate::engine::{
-    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, ExplainFormat,
-    IntrospectOperation, IntrospectResult, QueryResult,
+    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, Deadline,
+    ExplainFormat, IntrospectOperation, IntrospectResult, QueryResult,
 };
 use crate::error::{PlenumError, Result};
 use timer::Timer;
@@ -28,8 +28,9 @@ pub struct SqliteEngine;
 impl DatabaseEngine for SqliteEngine {
     fn validate_connection(
         config: &ConnectionConfig,
+        deadline: Deadline,
     ) -> impl Future<Output = Result<ConnectionInfo>> + Send {
-        ready(connection_info(config))
+        ready(connection_info(config, deadline))
     }
 
     fn introspect(
@@ -37,8 +38,9 @@ impl DatabaseEngine for SqliteEngine {
         operation: &IntrospectOperation,
         database: Option<&str>,
         schema: Option<&str>,
+        deadline: Deadline,
     ) -> impl Future<Output = Result<IntrospectResult>> + Send {
-        ready(introspect(config, operation, database, schema))
+        ready(introspect(config, operation, database, schema, deadline))
     }
 
     fn execute(
@@ -51,12 +53,13 @@ impl DatabaseEngine for SqliteEngine {
     }
 }
 
-fn connection_info(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+fn connection_info(config: &ConnectionConfig, deadline: Deadline) -> Result<ConnectionInfo> {
     let path = database_path(config)?;
-    let version: String =
-        open_read_only(path)?.query_row(sql::VERSION, [], |row| row.get(0)).map_err(|e| {
-            PlenumError::connection_failed(format!("Failed to query SQLite version: {e}"))
-        })?;
+    let conn = open_read_only(path)?;
+    let _timer = start_timer(&conn, deadline)?;
+    let version: String = conn.query_row(sql::VERSION, [], |row| row.get(0)).map_err(|e| {
+        PlenumError::connection_failed(format!("Failed to query SQLite version: {e}"))
+    })?;
     let file_name = std::path::Path::new(path).file_name().and_then(|name| name.to_str());
 
     Ok(ConnectionInfo {
@@ -73,6 +76,7 @@ fn introspect(
     operation: &IntrospectOperation,
     database: Option<&str>,
     schema: Option<&str>,
+    deadline: Deadline,
 ) -> Result<IntrospectResult> {
     let path = database_path(config)?;
     if database.is_some() {
@@ -85,7 +89,9 @@ fn introspect(
             "SQLite does not support --schema parameter (SQLite has no schema concept)",
         ));
     }
-    introspect::run(&open_read_only(path)?, operation)
+    let conn = open_read_only(path)?;
+    let _timer = start_timer(&conn, deadline)?;
+    deadline.interrupted(introspect::run(&conn, operation))
 }
 
 fn execute(
@@ -103,7 +109,7 @@ fn execute(
     }
 
     let conn = open_read_only(path)?;
-    let _timer = caps.timeout_ms.map(|ms| start_timeout(&conn, ms)).transpose()?;
+    let _timer = start_timer(&conn, caps.deadline)?;
 
     let start = Instant::now();
     let mut result = if caps.explain_format == Some(ExplainFormat::Structured) {
@@ -126,11 +132,13 @@ fn execute(
 
 const MAX_BUSY_TIMEOUT: Duration = Duration::from_millis(2_147_483_647);
 
-fn start_timeout(conn: &Connection, timeout_ms: u64) -> Result<Timer> {
-    let timeout = Duration::from_millis(timeout_ms);
-    conn.busy_timeout(timeout.min(MAX_BUSY_TIMEOUT)).map_err(driver_error("set busy_timeout"))?;
+/// Waiting for a lock cannot be interrupted, so it ends by itself just after the deadline.
+fn start_timer(conn: &Connection, deadline: Deadline) -> Result<Option<Timer>> {
+    let Some(left) = deadline.left() else { return Ok(None) };
+    let busy = left.saturating_add(Duration::from_millis(1)).min(MAX_BUSY_TIMEOUT);
+    conn.busy_timeout(busy).map_err(driver_error("set busy_timeout"))?;
     let handle = conn.get_interrupt_handle();
-    Timer::start(timeout, move || handle.interrupt())
+    Timer::start(left, move || handle.interrupt()).map(Some)
 }
 
 fn database_path(config: &ConnectionConfig) -> Result<&str> {
@@ -166,7 +174,7 @@ mod tests {
     #[tokio::test]
     async fn test_validate_connection_memory() {
         let config = ConnectionConfig::sqlite(":memory:".into());
-        let result = SqliteEngine::validate_connection(&config).await;
+        let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_ok());
 
         let info = result.unwrap();
@@ -181,7 +189,7 @@ mod tests {
         let mut config = ConnectionConfig::sqlite(":memory:".into());
         config.engine = DatabaseType::Postgres;
 
-        let result = SqliteEngine::validate_connection(&config).await;
+        let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("Expected SQLite engine"));
     }
@@ -200,7 +208,7 @@ mod tests {
             database: None,
         };
 
-        let result = SqliteEngine::validate_connection(&config).await;
+        let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().message().contains("SQLite requires 'file' parameter"));
     }

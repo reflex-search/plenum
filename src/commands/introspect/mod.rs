@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::connection::{Binding, Selection};
-use super::{elapsed_ms, failed_on, Failure, Reply};
+use super::{elapsed_ms, failed_on, find_connection, start_deadline, Failure, Reply};
 use crate::engine::{self, IntrospectOperation, IntrospectResult, SchemaDiff, TableFields};
 use crate::error::{PlenumError, Result};
 use crate::output::Metadata;
@@ -77,6 +77,11 @@ pub struct IntrospectInput {
     /// Limit the operation to this schema (postgres/mysql/clickhouse). Default: the current schema.
     #[arg(long)]
     pub schema: Option<String>,
+
+    /// Time limit of the whole call in milliseconds, connecting included, at least 1 (default:
+    /// none).
+    #[arg(long)]
+    pub timeout_ms: Option<u64>,
 
     /// With `table`: include columns (default: true).
     #[arg(long)]
@@ -181,19 +186,26 @@ pub async fn run(
     binding: &Binding,
 ) -> std::result::Result<Reply<IntrospectData>, Failure> {
     let start = Instant::now();
+    let deadline = start_deadline(input.timeout_ms)?;
     let operation = input.operation()?;
     let binding = binding.in_project(input.selection.project_path.take());
-    let config = std::mem::take(&mut input.selection).resolve(&binding)?;
+    let (selection, bound) = (std::mem::take(&mut input.selection), binding.clone());
+    let config = find_connection(deadline, move || selection.resolve(&bound)).await?;
     let on_engine = failed_on(config.engine);
     let database = input.target_database.as_deref();
     let schema = input.schema.as_deref();
     let data = match operation {
         Operation::Schema(operation) => IntrospectData::Schema(
-            engine::introspect(&config, &operation, database, schema).await.map_err(&on_engine)?,
+            engine::introspect(&config, &operation, database, schema, deadline)
+                .await
+                .map_err(&on_engine)?,
         ),
         Operation::Diff { against, project_path } => {
-            let target = binding.in_project(project_path).named(&against).map_err(&on_engine)?;
-            let diff = diff::compute_schema_diff(&config, &target, database, schema)
+            let binding = binding.in_project(project_path);
+            let target = find_connection(deadline, move || binding.named(&against))
+                .await
+                .map_err(&on_engine)?;
+            let diff = diff::compute_schema_diff(&config, &target, database, schema, deadline)
                 .await
                 .map_err(&on_engine)?;
             IntrospectData::Diff { diff }

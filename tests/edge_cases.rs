@@ -14,7 +14,7 @@
 )]
 #![cfg(feature = "sqlite")]
 
-use plenum::{Capabilities, ConnectionConfig};
+use plenum::{Capabilities, ConnectionConfig, Deadline};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,7 +69,7 @@ async fn test_large_result_set_with_max_rows() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities {
         max_rows: Some(100),
-        timeout_ms: None,
+        deadline: Deadline::default(),
         offset: None,
         max_bytes: None,
         explain_format: None,
@@ -406,7 +406,7 @@ async fn test_timeout_capability() {
     let config = ConnectionConfig::sqlite(temp_file.clone());
     let caps = Capabilities {
         max_rows: None,
-        timeout_ms: Some(5000),
+        deadline: Deadline::after(Some(5000)),
         offset: None,
         max_bytes: None,
         explain_format: None,

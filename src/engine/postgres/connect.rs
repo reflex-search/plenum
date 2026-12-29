@@ -9,7 +9,7 @@ use tokio_postgres::{Client, Config, NoTls};
 
 use super::error::{connection_error, describe, engine_error};
 use super::sql;
-use crate::engine::{ConnectionConfig, SslMode, TlsConfig};
+use crate::engine::{ConnectionConfig, Deadline, SslMode, TlsConfig};
 use crate::error::{PlenumError, Result};
 
 /// How long closing may take before the connection task is aborted.
@@ -22,15 +22,14 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) async fn open(config: &ConnectionConfig) -> Result<Self> {
+    pub(super) async fn open(config: &ConnectionConfig, deadline: Deadline) -> Result<Self> {
         let options = build_config(config)?;
-        let session = Self::connect(&options, config.tls.as_ref()).await?;
-        let read_only = session
-            .client
-            .execute(sql::SET_SESSION_READ_ONLY, &[])
-            .await
-            .map_err(|e| engine_error("enforce session read-only mode", &e));
-        match read_only {
+        let session = deadline.connect(Self::connect(&options, config.tls.as_ref())).await?;
+        let read_only = async {
+            let set = session.client.execute(sql::SET_SESSION_READ_ONLY, &[]).await;
+            set.map_err(|e| engine_error("enforce session read-only mode", &e))
+        };
+        match deadline.connect(read_only).await {
             Ok(_) => Ok(session),
             Err(e) => session.close(Err(e)).await,
         }

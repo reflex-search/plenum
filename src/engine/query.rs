@@ -3,6 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::Deadline;
+
 /// EXPLAIN output format for the `query` command
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -32,40 +34,26 @@ pub struct ExplainPlanNode {
 /// Query execution capabilities
 ///
 /// Limits on read queries; nothing here can permit a write.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct Capabilities {
     /// Maximum number of rows to return (enforced by engine)
     /// None means no limit
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rows: Option<usize>,
 
     /// Maximum serialized byte size of the rows array in the response.
     /// Truncation occurs at row boundaries; sets `truncated_by="bytes`" when triggered.
     /// None means no limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<usize>,
 
-    /// Query timeout in milliseconds
-    /// None means no timeout
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
+    /// When the whole call must be finished
+    pub deadline: Deadline,
 
     /// Number of rows to skip before collecting results (for pagination)
     /// None means start from the first row
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<usize>,
 
     /// EXPLAIN output format; `None` means `Native`
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub explain_format: Option<ExplainFormat>,
-}
-
-impl Capabilities {
-    /// Create new capabilities with optional constraints
-    #[must_use]
-    pub const fn new(max_rows: Option<usize>, timeout_ms: Option<u64>) -> Self {
-        Self { max_rows, max_bytes: None, timeout_ms, offset: None, explain_format: None }
-    }
 }
 
 /// Query execution result

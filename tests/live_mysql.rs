@@ -1518,6 +1518,10 @@ fn safety_timeout_structured_error(dsn_var: &str, tag: &str) {
         envelope.pointer("/error/message").and_then(Value::as_str).expect("error message");
     assert!(message.contains("500"), "timeout error must name the configured budget: {message:?}");
 
+    let (code, stdout) =
+        run_plenum(&home, &["introspect", "--dsn", &dsn, "--list-tables", "--timeout-ms", "60000"]);
+    assert_eq!(code, 0, "introspection takes a time limit, stdout={stdout}");
+
     let _ = std::fs::remove_dir_all(&home);
 }
 mysql_matrix!(

@@ -34,7 +34,13 @@ fn a_locked_server_refuses_exactly_the_arguments_that_reach_another_database() {
             with_selection(&["diff_against", "diff_against_project_path", "target_database"]),
         ),
         (Tool::Query, with_selection(&["target_database"])),
-        (Tool::Connect, argument_names(&Tool::Connect.schema().unwrap())),
+        (
+            Tool::Connect,
+            argument_names(&Tool::Connect.schema().unwrap())
+                .into_iter()
+                .filter(|name| name != "timeout_ms")
+                .collect(),
+        ),
     ] {
         let kept = tool.arguments_when_locked();
         let (taken, left): (Vec<_>, Vec<_>) = argument_names(&tool.schema().unwrap())

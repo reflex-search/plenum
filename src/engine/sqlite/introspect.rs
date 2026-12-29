@@ -251,7 +251,9 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::engine::sqlite::SqliteEngine;
-    use crate::engine::{ConnectionConfig, DatabaseEngine, IntrospectOperation, IntrospectResult};
+    use crate::engine::{
+        ConnectionConfig, DatabaseEngine, Deadline, IntrospectOperation, IntrospectResult,
+    };
 
     #[tokio::test]
     async fn test_introspect_schema() {
@@ -282,6 +284,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_ok());
@@ -332,6 +335,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_ok());
@@ -374,6 +378,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await;
         assert!(result.is_ok());
@@ -415,6 +420,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await
         .expect("Introspect failed");
@@ -472,6 +478,7 @@ mod tests {
             },
             None,
             None,
+            Deadline::default(),
         )
         .await
         .expect("Introspect failed");

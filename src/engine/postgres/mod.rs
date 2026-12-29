@@ -21,7 +21,7 @@ use self::error::connection_error;
 use self::values::column;
 use crate::capability::ReadOnlySql;
 use crate::engine::{
-    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType,
+    Capabilities, ConnectionConfig, ConnectionInfo, DatabaseEngine, DatabaseType, Deadline,
     IntrospectOperation, IntrospectResult, QueryResult,
 };
 use crate::error::{PlenumError, Result};
@@ -30,10 +30,13 @@ use crate::error::{PlenumError, Result};
 pub struct PostgresEngine;
 
 impl DatabaseEngine for PostgresEngine {
-    async fn validate_connection(config: &ConnectionConfig) -> Result<ConnectionInfo> {
+    async fn validate_connection(
+        config: &ConnectionConfig,
+        deadline: Deadline,
+    ) -> Result<ConnectionInfo> {
         require_postgres(config)?;
-        let session = Session::open(config).await?;
-        let info = server_info(session.client(), config).await;
+        let session = Session::open(config, deadline).await?;
+        let info = deadline.connect(server_info(session.client(), config)).await;
         session.close(info).await
     }
 
@@ -42,14 +45,21 @@ impl DatabaseEngine for PostgresEngine {
         operation: &IntrospectOperation,
         database: Option<&str>,
         schema: Option<&str>,
+        deadline: Deadline,
     ) -> Result<IntrospectResult> {
         require_postgres(config)?;
         let mut config = config.clone();
         if let Some(database) = database {
             config.database = Some(database.to_string());
         }
-        let session = Session::open(&config).await?;
-        let result = introspect::run(session.client(), operation, schema).await;
+        let session = Session::open(&config, deadline).await?;
+        let work = async {
+            if let Some(left) = deadline.left() {
+                query::limit_server(session.client(), query::with_grace(left)).await?;
+            }
+            introspect::run(session.client(), operation, schema).await
+        };
+        let result = deadline.work(work).await;
         session.close(result).await
     }
 
@@ -66,7 +76,7 @@ impl DatabaseEngine for PostgresEngine {
                 sql.engine()
             )));
         }
-        let mut session = Session::open(config).await?;
+        let mut session = Session::open(config, caps.deadline).await?;
         let result = query::run(session.client_mut(), sql, params, caps).await;
         session.close(result).await
     }

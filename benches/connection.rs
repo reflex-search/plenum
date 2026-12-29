@@ -14,7 +14,7 @@
 )]
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use plenum::{ConnectionConfig, DatabaseEngine};
+use plenum::{ConnectionConfig, DatabaseEngine, Deadline};
 
 #[cfg(feature = "sqlite")]
 use plenum::engine::sqlite::SqliteEngine;
@@ -35,7 +35,10 @@ fn bench_sqlite_connection_validation(c: &mut Criterion) {
 
     c.bench_function("sqlite_validate_connection", |b| {
         b.iter(|| {
-            let result = runtime.block_on(SqliteEngine::validate_connection(black_box(&config)));
+            let result = runtime.block_on(SqliteEngine::validate_connection(
+                black_box(&config),
+                Deadline::default(),
+            ));
             assert!(result.is_ok());
             result
         });

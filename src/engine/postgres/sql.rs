@@ -143,8 +143,9 @@ pub(super) const CHECK_CONSTRAINTS: &str = "
     WHERE k.contype = 'c' AND n.nspname = $1 AND ($2::text IS NULL OR c.relname = $2::text)
     ORDER BY c.relname, k.conname";
 
+/// 0 would mean no limit, and the server refuses more than an `i32` holds.
 pub(super) fn set_statement_timeout(limit: Duration) -> String {
-    format!("SET statement_timeout = '{}ms'", limit.as_millis())
+    format!("SET statement_timeout = '{}ms'", limit.as_millis().clamp(1, 0x7fff_ffff))
 }
 
 pub(super) fn explain_json(statement: &str) -> String {

@@ -16,7 +16,7 @@
 
 use plenum::engine::sqlite::SqliteEngine;
 use plenum::engine::{IntrospectOperation, IntrospectResult, TableFields};
-use plenum::{Capabilities, ConnectionConfig, DatabaseEngine};
+use plenum::{Capabilities, ConnectionConfig, DatabaseEngine, Deadline};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -227,7 +227,7 @@ fn get_col<'a>(cols: &[String], row: &'a [serde_json::Value], name: &str) -> &'a
 async fn parity_connect_valid_path() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let result = SqliteEngine::validate_connection(&config).await;
+    let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_ok(), "validate_connection failed: {:?}", result.err());
     let info = result.unwrap();
     assert!(!info.database_version.is_empty(), "database_version must not be empty");
@@ -240,7 +240,7 @@ async fn parity_connect_valid_path() {
 async fn parity_connect_nonexistent_file() {
     let path = PathBuf::from("/nonexistent/plenum_parity_test.db");
     let config = ConnectionConfig::sqlite(path);
-    let result = SqliteEngine::validate_connection(&config).await;
+    let result = SqliteEngine::validate_connection(&config, Deadline::default()).await;
     assert!(result.is_err(), "expected connection failure for nonexistent path");
     let err = result.unwrap_err();
     assert_eq!(
@@ -255,7 +255,8 @@ async fn parity_connect_nonexistent_file() {
 async fn only_internal_tables_are_hidden() {
     let (path, config) = seeded_db("prefix", "CREATE TABLE sqlite3data (id INTEGER PRIMARY KEY);");
     let operation = plenum::engine::IntrospectOperation::ListTables;
-    let listed = plenum::engine::introspect(&config, &operation, None, None).await;
+    let listed =
+        plenum::engine::introspect(&config, &operation, None, None, Deadline::default()).await;
     let listed = serde_json::to_value(listed.expect("list tables")).expect("serialize");
     assert_eq!(listed["tables"], serde_json::json!(["sqlite3data"]));
     let _ = std::fs::remove_file(path);
@@ -269,7 +270,8 @@ async fn composite_primary_key_columns_are_in_key_order() {
         name: "t".to_string(),
         fields: plenum::engine::TableFields::default(),
     };
-    let table = plenum::engine::introspect(&config, &operation, None, None).await;
+    let table =
+        plenum::engine::introspect(&config, &operation, None, None, Deadline::default()).await;
     let table = serde_json::to_value(table.expect("table details")).expect("serialize");
     assert_eq!(table["table"]["primary_key"], serde_json::json!(["b", "a"]));
     let _ = std::fs::remove_file(path);
@@ -279,8 +281,14 @@ async fn composite_primary_key_columns_are_in_key_order() {
 async fn parity_introspect_list_tables() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let result =
-        SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None).await;
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok(), "ListTables failed: {:?}", result.err());
     let IntrospectResult::TableList { tables } = result.unwrap() else {
         panic!("Expected TableList variant");
@@ -306,6 +314,7 @@ async fn parity_introspect_type_matrix_columns_and_affinity() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "TableDetails(type_matrix) failed: {:?}", result.err());
@@ -351,6 +360,7 @@ async fn parity_introspect_customers_pk_and_unique_index() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(customers) failed");
@@ -381,6 +391,7 @@ async fn parity_introspect_orders_composite_pk_and_fk() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(orders) failed");
@@ -418,6 +429,7 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
         },
         None,
         None,
+        Deadline::default(),
     )
     .await
     .expect("TableDetails(order_items) failed");
@@ -449,8 +461,14 @@ async fn parity_introspect_order_items_composite_fk_and_index() {
 async fn parity_introspect_list_views() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let result =
-        SqliteEngine::introspect(&config, &IntrospectOperation::ListViews, None, None).await;
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListViews,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     assert!(result.is_ok(), "ListViews failed: {:?}", result.err());
     let IntrospectResult::ViewList { views } = result.unwrap() else {
         panic!("Expected ViewList variant");
@@ -471,6 +489,7 @@ async fn parity_introspect_view_details() {
         &IntrospectOperation::ViewDetails { name: "v_order_totals".to_string() },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "ViewDetails failed: {:?}", result.err());
@@ -496,6 +515,7 @@ async fn parity_introspect_list_indexes_for_table() {
         &IntrospectOperation::ListIndexes { table: Some("order_items".to_string()) },
         None,
         None,
+        Deadline::default(),
     )
     .await;
     assert!(result.is_ok(), "ListIndexes(order_items) failed: {:?}", result.err());
@@ -514,12 +534,24 @@ async fn parity_introspect_stable_json_shape() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
 
-    let r1 = SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
-    let r2 = SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .unwrap();
+    let r1 = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
+    let r2 = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .unwrap();
 
     let j1 = serde_json::to_string(&r1).expect("serialize r1");
     let j2 = serde_json::to_string(&r2).expect("serialize r2");
@@ -864,7 +896,7 @@ async fn parity_safety_no_truncation_when_under_max_rows() {
 async fn parity_safety_timeout_ms_completes_fast_query() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let caps = Capabilities { timeout_ms: Some(5000), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(5000)), ..Capabilities::default() };
     let result =
         plenum::engine::execute_sql(&config, "SELECT count(*) FROM customers", &[], &caps).await;
     assert!(result.is_ok(), "fast query must complete within 5 s timeout: {:?}", result.err());
@@ -874,7 +906,7 @@ async fn parity_safety_timeout_ms_completes_fast_query() {
 #[tokio::test]
 async fn parity_safety_timeout_ms_interrupts_long_query() {
     let config = ConnectionConfig::sqlite(":memory:".into());
-    let caps = Capabilities { timeout_ms: Some(1), ..Capabilities::default() };
+    let caps = Capabilities { deadline: Deadline::after(Some(1)), ..Capabilities::default() };
     let sql = "WITH RECURSIVE cnt(x) AS \
                (VALUES(1) UNION ALL SELECT x+1 FROM cnt WHERE x < 1000000000) \
                SELECT count(*) FROM cnt";
@@ -916,9 +948,15 @@ async fn parity_envelope_query_result_json_shape() {
 async fn parity_envelope_introspect_result_json_shape() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let result = SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None)
-        .await
-        .expect("ListTables failed");
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListTables,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .expect("ListTables failed");
 
     let json = serde_json::to_value(&result).expect("IntrospectResult must serialize to JSON");
     assert!(json.get("type").is_some(), "IntrospectResult must have 'type' tag");
@@ -948,7 +986,7 @@ async fn parity_envelope_deterministic_excluding_execution_ms() {
 #[tokio::test]
 async fn parity_envelope_error_has_code_and_message() {
     let config = ConnectionConfig::sqlite(PathBuf::from("/does/not/exist.db"));
-    let err = SqliteEngine::validate_connection(&config).await.unwrap_err();
+    let err = SqliteEngine::validate_connection(&config, Deadline::default()).await.unwrap_err();
     assert!(!err.error_code().is_empty(), "error must have a non-empty error_code");
     assert!(!err.message().is_empty(), "error must have a non-empty message");
 }
@@ -967,7 +1005,9 @@ async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableIn
     let operation =
         IntrospectOperation::TableDetails { name: name.to_string(), fields: TableFields::all() };
     let IntrospectResult::TableDetails { table } =
-        SqliteEngine::introspect(config, &operation, None, None).await.expect("TableDetails")
+        SqliteEngine::introspect(config, &operation, None, None, Deadline::default())
+            .await
+            .expect("TableDetails")
     else {
         panic!("Expected TableDetails variant");
     };
@@ -977,7 +1017,9 @@ async fn table_details(config: &ConnectionConfig, name: &str) -> plenum::TableIn
 async fn list_indexes(config: &ConnectionConfig, table: Option<&str>) -> Vec<plenum::IndexSummary> {
     let operation = IntrospectOperation::ListIndexes { table: table.map(ToString::to_string) };
     let IntrospectResult::IndexList { indexes } =
-        SqliteEngine::introspect(config, &operation, None, None).await.expect("ListIndexes")
+        SqliteEngine::introspect(config, &operation, None, None, Deadline::default())
+            .await
+            .expect("ListIndexes")
     else {
         panic!("Expected IndexList variant");
     };
@@ -1015,7 +1057,9 @@ async fn introspect_quotes_hostile_table_index_and_view_names() {
 
         let operation = IntrospectOperation::ViewDetails { name: format!("v {name}") };
         let IntrospectResult::ViewDetails { view } =
-            SqliteEngine::introspect(&config, &operation, None, None).await.expect("ViewDetails")
+            SqliteEngine::introspect(&config, &operation, None, None, Deadline::default())
+                .await
+                .expect("ViewDetails")
         else {
             panic!("Expected ViewDetails variant");
         };
@@ -1093,17 +1137,22 @@ async fn describe_schema_names_the_view_it_cannot_describe() {
         IntrospectOperation::DescribeSchema,
         IntrospectOperation::ViewDetails { name: "v_broken".to_string() },
     ] {
-        let result = SqliteEngine::introspect(&config, &operation, None, None).await;
+        let result =
+            SqliteEngine::introspect(&config, &operation, None, None, Deadline::default()).await;
         let error = result.expect_err("the view cannot be described");
         assert_eq!(error.error_code(), "ENGINE_ERROR");
         let message = error.message();
         assert!(message.contains("'v_broken'") && message.contains("main.gone"), "{message}");
     }
-    let IntrospectResult::ViewList { views } =
-        SqliteEngine::introspect(&config, &IntrospectOperation::ListViews, None, None)
-            .await
-            .expect("ListViews")
-    else {
+    let IntrospectResult::ViewList { views } = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::ListViews,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await
+    .expect("ListViews") else {
         panic!("Expected ViewList variant");
     };
     assert_eq!(views, ["v_broken", "v_fine"]);
@@ -1151,7 +1200,9 @@ async fn checks_and_generated_columns_are_read_from_the_table_text() {
         let fields = TableFields { columns, check_constraints, ..TableFields::all() };
         let operation = IntrospectOperation::TableDetails { name: "t".to_string(), fields };
         let IntrospectResult::TableDetails { table } =
-            SqliteEngine::introspect(&config, &operation, None, None).await.expect("TableDetails")
+            SqliteEngine::introspect(&config, &operation, None, None, Deadline::default())
+                .await
+                .expect("TableDetails")
         else {
             panic!("Expected TableDetails variant");
         };
@@ -1181,8 +1232,14 @@ async fn a_partial_index_says_so() {
 async fn describe_schema_holds_every_table_and_view_in_full() {
     let path = build_parity_fixture();
     let config = ConnectionConfig::sqlite(path.clone());
-    let result =
-        SqliteEngine::introspect(&config, &IntrospectOperation::DescribeSchema, None, None).await;
+    let result = SqliteEngine::introspect(
+        &config,
+        &IntrospectOperation::DescribeSchema,
+        None,
+        None,
+        Deadline::default(),
+    )
+    .await;
     let IntrospectResult::SchemaDetails { tables, views } = result.expect("DescribeSchema") else {
         panic!("Expected SchemaDetails variant");
     };
@@ -1203,8 +1260,11 @@ async fn describe_schema_holds_every_table_and_view_in_full() {
 #[tokio::test]
 async fn max_rows_stops_reading_an_endless_result() {
     let config = ConnectionConfig::sqlite(":memory:".into());
-    let caps =
-        Capabilities { max_rows: Some(3), timeout_ms: Some(3_000), ..Capabilities::default() };
+    let caps = Capabilities {
+        max_rows: Some(3),
+        deadline: Deadline::after(Some(3_000)),
+        ..Capabilities::default()
+    };
     let sql = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
     let result = plenum::engine::execute_sql(&config, sql, &[], &caps).await.expect("query");
     assert_eq!(result.rows.len(), 3);
@@ -1215,7 +1275,8 @@ async fn max_rows_stops_reading_an_endless_result() {
 #[tokio::test]
 async fn huge_timeout_does_not_panic() {
     let config = ConnectionConfig::sqlite(":memory:".into());
-    let caps = Capabilities { timeout_ms: Some(u64::MAX), ..Capabilities::default() };
+    let caps =
+        Capabilities { deadline: Deadline::after(Some(u64::MAX)), ..Capabilities::default() };
     let result = plenum::engine::execute_sql(&config, "SELECT 1", &[], &caps).await;
     assert_eq!(result.expect("query").rows.len(), 1);
 }
@@ -1243,7 +1304,10 @@ fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
         let (done, outcome) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let config = ConnectionConfig::sqlite(":memory:".into());
-            let caps = Capabilities { timeout_ms: Some(timeout_ms), ..Capabilities::default() };
+            let caps = Capabilities {
+                deadline: Deadline::after(Some(timeout_ms)),
+                ..Capabilities::default()
+            };
             let runtime = tokio::runtime::Runtime::new().expect("runtime");
             let _ =
                 done.send(runtime.block_on(plenum::engine::execute_sql(&config, sql, &[], &caps)));
@@ -1253,4 +1317,22 @@ fn a_timeout_is_never_lost_even_when_it_fires_before_the_statement_starts() {
             .unwrap_or_else(|e| panic!("timeout of {timeout_ms} ms was lost: {e}"));
         assert_eq!(result.expect_err("endless query").error_code(), "QUERY_TIMEOUT");
     }
+}
+
+/// Another process holds the lock for as long as it likes, and the driver by itself waits 5 seconds.
+#[tokio::test]
+async fn introspection_waits_for_a_lock_only_until_the_deadline() {
+    let (path, config) = seeded_db("locked", "CREATE TABLE t (id INTEGER);");
+    let writer = rusqlite::Connection::open(&path).expect("open");
+    writer.execute_batch("BEGIN EXCLUSIVE").expect("lock");
+    let introspect = |timeout_ms| {
+        let deadline = Deadline::after(Some(timeout_ms));
+        SqliteEngine::introspect(&config, &IntrospectOperation::ListTables, None, None, deadline)
+    };
+    let error = introspect(200).await.expect_err("locked");
+    assert_eq!(error.error_code(), "QUERY_TIMEOUT", "{error}");
+    assert!(error.message().contains("200ms"), "{error}");
+    writer.execute_batch("ROLLBACK").expect("unlock");
+    assert!(introspect(60_000).await.is_ok());
+    cleanup(&path);
 }
