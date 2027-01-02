@@ -68,6 +68,8 @@ After the first manual publish, configure trusted publishing:
    ```bash
    # Edit Cargo.toml and update version field
    version = "0.2.0"
+   # Then let cargo write the new version to Cargo.lock
+   cargo update --workspace
    ```
 
 2. **Update Changelog**:
