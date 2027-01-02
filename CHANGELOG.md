@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+- `Cargo.lock` is committed, so a release is built with the dependency versions that were tested
 
 ---
 

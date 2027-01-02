@@ -76,7 +76,8 @@ jobs:
           components: clippy
 
       - name: Run clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        # A stale Cargo.lock would make `cargo publish` fail on a dirty tree, so --locked refuses it here.
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
   audit:
     name: Security Audit
